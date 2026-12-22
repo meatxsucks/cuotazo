@@ -3,6 +3,14 @@
 Versión pública: sin montos, comercios, números de producto ni identificadores de cuentas en la nube. El detalle
 personal de cada entrada vive en `spec/privado/` (ignorado por git).
 
+## 2026-11-08
+
+- MCP server de Cuotazo habilitado para escritura (ADR-012): tools `anotar_gasto`, `crear_sobre`, `registrar_ingreso`, `registrar_pago` y `deshacer`. Lectura y escritura usan tokens separados; el rol de escritura solo ejecuta funciones `finanzas.agente_*` correspondientes.
+- Generado token de escritura y configurado su hash SHA-256 en Vercel (`AGENTE_ESCRITURA_SHA256`) junto con la URL del rol `agente_mcp_escritura` (`AGENTE_ESCRITURA_DB_URL`). Token guardado en `~/.fpc/secretos/` con permiso 600.
+- Actualizado `~/.hermes/config.yaml` con el token de escritura y un User-Agent de navegador para evitar el challenge de Vercel Security Checkpoint en las llamadas del agente Orión.
+- Deploy de `web/` en Vercel con root directory `web` y framework SvelteKit; verificado que `tools/list` expone las 15 herramientas y `registrar_ingreso` devuelve éxito. Dato de prueba deshecho con `agente_deshacer`.
+- Hermes gateway reiniciado para recargar el MCP server.
+
 ## 2026-09-28
 
 - Creado el repo `finanzas-personales-chile` con el vault `spec/`: README, AGENTS, ARQUITECTURA, TODO, DUDAS y fuentes/Fuentes_de_Datos.

@@ -17,7 +17,7 @@ BANCOS = ["santander", "falabella", "bci"]
 HORA_PROGRAMADA = 7
 ZONA = ZoneInfo("America/Santiago")
 DIR_FPC = Path.home() / ".fpc"
-PATH = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+PATH = f"{RAIZ}/scripts/linux:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
 
 def registro(texto):
@@ -128,20 +128,29 @@ def solicitud_pendiente(cur, usuario):
     return fila[0] if fila else None
 
 
-def atender(cur, solicitud, env):
+def _conexion_neon():
+    """Conexión nueva a Neon para cada actualización de estado."""
+    return psycopg.connect(url_supabase(), autocommit=True, prepare_threshold=None, connect_timeout=20)
+
+
+def atender(solicitud, env):
     """Corre la actualización completa y va dejando el avance en la solicitud."""
     pasos = {}
 
     def avance(estado=None, detalle=None):
-        cur.execute("""
-            update finanzas.solicitud_actualizacion
-            set pasos = %s, estado = coalesce(%s, estado), detalle = coalesce(%s, detalle),
-                terminada = case when %s in ('ok', 'parcial', 'error') then now() else terminada end
-            where solicitud_id = %s
-        """, (json.dumps(pasos), estado, detalle, estado, solicitud))
+        with _conexion_neon() as conexion:
+            with conexion.cursor() as cur:
+                cur.execute("""
+                    update finanzas.solicitud_actualizacion
+                    set pasos = %s, estado = coalesce(%s, estado), detalle = coalesce(%s, detalle),
+                        terminada = case when %s in ('ok', 'parcial', 'error') then now() else terminada end
+                    where solicitud_id = %s
+                """, (json.dumps(pasos), estado, detalle, estado, solicitud))
 
-    cur.execute("update finanzas.solicitud_actualizacion set estado = 'corriendo', iniciada = now() where solicitud_id = %s",
-                (solicitud,))
+    with _conexion_neon() as conexion:
+        with conexion.cursor() as cur:
+            cur.execute("update finanzas.solicitud_actualizacion set estado = 'corriendo', iniciada = now() where solicitud_id = %s",
+                        (solicitud,))
     if not asegurar_floci(env):
         pasos["floci"] = "no se pudo levantar Docker"
         return avance("error", "Docker o floci no están disponibles en el equipo")
@@ -171,7 +180,9 @@ def atender(cur, solicitud, env):
         registro(salida[-800:])
         return avance("error", "Falló la publicación en Supabase")
     pasos["publicacion"] = "ok"
-    cur.execute("select finanzas.tomar_foto_balance()")
+    with _conexion_neon() as conexion:
+        with conexion.cursor() as cur:
+            cur.execute("select finanzas.tomar_foto_balance()")
 
     bancos_ok = all(pasos[b] == "ok" for b in BANCOS)
     estado = "ok" if bancos_ok and pasos["carga"] == "ok" else "parcial"
@@ -195,9 +206,9 @@ def main():
     with psycopg.connect(url_supabase(), autocommit=True, prepare_threshold=None, connect_timeout=20) as conexion:
         with conexion.cursor() as cur:
             solicitud = solicitud_pendiente(cur, usuario)
-            if solicitud:
-                registro(f"atendiendo solicitud {solicitud}")
-                atender(cur, solicitud, env)
+    if solicitud:
+        registro(f"atendiendo solicitud {solicitud}")
+        atender(solicitud, env)
 
 
 if __name__ == "__main__":
