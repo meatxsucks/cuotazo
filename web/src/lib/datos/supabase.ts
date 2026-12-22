@@ -17,8 +17,17 @@ import type {
 	FuenteDatos,
 	Hogar,
 	LoQueViene,
-	Movimiento,
+	Aviso,
+	CompraEnCuotas,
+	ComprometidoProximo,
+	ComprometidoProximoResumen,
+	EstadoTopeGasto,
+	MovimientoCategorizado,
 	PagoCiclo,
+	PlanDeudaItem,
+	PlanDeudaResumen,
+	TopeGasto,
+	TopeGastoHoy,
 	PagoFijo,
 	PartidaBalance,
 	Producto,
@@ -85,8 +94,23 @@ function limpiarBusqueda(t: string): string {
 export function crearFuenteSupabase(db: PostgrestClient<any, any, 'finanzas'>): FuenteDatos {
 	let usuarioId: string | null = null;
 
-	function movimientos(f: FiltroMovimientos, conteo: boolean) {
-		let q = db.from('movimiento').select('*', conteo ? { count: 'exact' } : undefined);
+	// Vistas con las correcciones de categoría; sin la migración se lee lo publicado tal cual
+	let categorizadas = true;
+
+	async function conCorrecciones<T>(leer: (movimiento: string, gasto: string) => Promise<T>): Promise<T> {
+		if (categorizadas) {
+			try {
+				return await leer('movimiento_categorizado', 'gasto_diario_categorizado');
+			} catch (e) {
+				if (!(e instanceof ErrorNoDisponible)) throw e;
+				categorizadas = false;
+			}
+		}
+		return leer('movimiento', 'gasto_diario');
+	}
+
+	function movimientos(f: FiltroMovimientos, conteo: boolean, tabla: string) {
+		let q = db.from(tabla).select('*', conteo ? { count: 'exact' } : undefined);
 		if (f.desde) q = q.gte('fecha_imputacion', f.desde);
 		if (f.hasta) q = q.lte('fecha_imputacion', f.hasta);
 		if (f.banco) q = q.eq('banco', f.banco);
@@ -94,6 +118,7 @@ export function crearFuenteSupabase(db: PostgrestClient<any, any, 'finanzas'>): 
 		if (f.categoria) q = q.eq('categoria', f.categoria);
 		if (f.tipo_flujo) q = q.eq('tipo_flujo', f.tipo_flujo);
 		if (f.estado) q = q.eq('estado', f.estado);
+		if (f.cuotas_por_declarar) q = q.eq('cuotas_por_declarar', true);
 		const t = f.texto ? limpiarBusqueda(f.texto) : '';
 		if (t) q = q.or(`glosa.ilike.*${t}*,comercio.ilike.*${t}*`);
 		return q.order('fecha_imputacion', { ascending: false }).order('fecha', { ascending: false }).order('movimiento_id', { ascending: false });
@@ -113,17 +138,24 @@ export function crearFuenteSupabase(db: PostgrestClient<any, any, 'finanzas'>): 
 			return todas((a, b) => db.from('resumen_mensual').select('*').gte('mes', desde).lte('mes', hasta).order('mes').range(a, b));
 		},
 		async gastoDiario(desde, hasta) {
-			return todas((a, b) => db.from('gasto_diario').select('fecha, categoria, monto_gasto, cantidad').gte('fecha', desde).lte('fecha', hasta).order('fecha').range(a, b));
+			return conCorrecciones((_, gasto) =>
+				todas((a, b) => db.from(gasto).select('fecha, categoria, monto_gasto, cantidad').gte('fecha', desde).lte('fecha', hasta).order('fecha').range(a, b))
+			);
 		},
 		async movimientos(f) {
-			if (!f.limite) {
-				const filas = await todas<Movimiento>((a, b) => movimientos(f, false).range(a, b));
-				return { filas, total: filas.length };
-			}
-			const desde = f.desplazamiento ?? 0;
-			const { data, error, count } = await movimientos(f, true).range(desde, desde + f.limite - 1);
-			if (error) throw new Error(error.message);
-			return { filas: (data ?? []) as Movimiento[], total: count ?? 0 };
+			return conCorrecciones(async (tabla) => {
+				if (!f.limite) {
+					const filas = await todas<Record<string, unknown>>((a, b) => movimientos(f, false, tabla).range(a, b));
+					return { filas: filas.map(normalizarMovimiento), total: filas.length };
+				}
+				const desde = f.desplazamiento ?? 0;
+				const { data, error, count } = await movimientos(f, true, tabla).range(desde, desde + f.limite - 1);
+				if (error) {
+					if (falta(error)) throw new ErrorNoDisponible(error.message);
+					throw new Error(error.message);
+				}
+				return { filas: (data ?? []).map(normalizarMovimiento), total: count ?? 0 };
+			});
 		},
 		async productos() {
 			const filas = await todas<Producto>((a, b) => db.from('movimiento').select('banco, producto_tipo, producto_nombre').range(a, b));
@@ -186,13 +218,18 @@ export function crearFuenteSupabase(db: PostgrestClient<any, any, 'finanzas'>): 
 		async perfil() {
 			const id = await idOpcional();
 			if (!id) return null;
-			const { data, error } = await db
-				.from('perfil')
-				.select('ingreso_mensual_neto, dia_pago, meta_ahorro_mensual, tope_carga_cuotas_pct, actualizado')
-				.eq('usuario_id', id)
-				.maybeSingle();
+			const { data, error } = await db.from('perfil').select('*').eq('usuario_id', id).maybeSingle();
 			revisar(error);
-			return data;
+			if (!data) return null;
+			return {
+				ingreso_mensual_neto: num(data.ingreso_mensual_neto),
+				dia_pago: num(data.dia_pago),
+				meta_ahorro_mensual: num(data.meta_ahorro_mensual) ?? 0,
+				tope_carga_cuotas_pct: num(data.tope_carga_cuotas_pct) ?? 30,
+				actualizado: texto(data.actualizado),
+				colchon_objetivo: num(data.colchon_objetivo),
+				colchon_actual: num(data.colchon_actual) ?? 0
+			};
 		},
 		async guardarPerfil(p) {
 			const id = usuarioId ?? (await fuente.usuario())?.usuario_id;
@@ -445,6 +482,143 @@ export function crearFuenteSupabase(db: PostgrestClient<any, any, 'finanzas'>): 
 			const { error } = await db.from('tope_credito').upsert({ usuario_id: await miId(), ...t, actualizado: new Date().toISOString() }, { onConflict: 'usuario_id,tipo' });
 			revisar(error);
 		},
+		async categoriasSugeridas() {
+			const filas = await opcional<Record<string, unknown>>((a, b) =>
+				db.from('categoria_sugerida').select('movimiento_id, comercio_clave, categoria, fuente, veces').range(a, b)
+			);
+			return filas?.map((r) => ({ ...(r as unknown as { movimiento_id: string; comercio_clave: string; categoria: string; fuente: 'movimiento' | 'frecuente' }), veces: num(r.veces) ?? 0 })) ?? null;
+		},
+		async categorizacionPendiente() {
+			const id = await idOpcional();
+			const filas = await opcional<Record<string, unknown>>((a, b) => delTitular(db.from('categorizacion_pendiente').select('*'), id).order('mes', { ascending: false }).range(a, b));
+			return (
+				filas?.map((r) => ({
+					mes: String(r.mes),
+					cantidad: num(r.cantidad) ?? 0,
+					monto: num(r.monto) ?? 0,
+					con_sugerencia: num(r.con_sugerencia) ?? 0,
+					cuotas_por_declarar: num(r.cuotas_por_declarar) ?? 0,
+					monto_cuotas_por_declarar: num(r.monto_cuotas_por_declarar) ?? 0
+				})) ?? null
+			);
+		},
+		async reglasComercio() {
+			return opcional((a, b) => db.from('categoria_comercio').select('comercio_clave, categoria').order('comercio_clave').range(a, b));
+		},
+		async categorizarMovimiento(movimientoId, categoria) {
+			const { error } = await db.rpc('categorizar_movimiento', { p_movimiento_id: movimientoId, p_categoria: categoria });
+			revisar(error);
+		},
+		async categorizarComercio(comercioClave, categoria) {
+			const { data, error } = await db.rpc('categorizar_comercio', { p_comercio_clave: comercioClave, p_categoria: categoria });
+			revisar(error);
+			return num(data) ?? 0;
+		},
+		async declararCuotas(movimientoId, cuotas) {
+			const { error } = await db.rpc('declarar_cuotas', { p_movimiento_id: movimientoId, p_cuotas: cuotas });
+			revisar(error);
+		},
+		async comprasEnCuotas() {
+			const filas = await opcional<Record<string, unknown>>((a, b) => db.from('compra_en_cuotas').select('*').order('fecha_hasta', { ascending: false }).range(a, b));
+			return filas?.map(normalizarCompraCuotas) ?? null;
+		},
+		async topesGasto() {
+			const filas = await opcional<Record<string, unknown>>((a, b) => db.from('tope_gasto').select('*').order('orden').order('creado').range(a, b));
+			return filas?.map(normalizarTope) ?? null;
+		},
+		async guardarTopeGasto(t) {
+			const { tope_id, ...campos } = t;
+			return guardar('tope_gasto', 'tope_id', tope_id, campos);
+		},
+		async borrarTopeGasto(id) {
+			const { error } = await db.from('tope_gasto').delete().eq('tope_id', id);
+			revisar(error);
+		},
+		async ordenarTopesGasto(ids) {
+			for (const [i, id] of ids.entries()) {
+				const { error } = await db.from('tope_gasto').update({ orden: i + 1 }).eq('tope_id', id);
+				revisar(error);
+			}
+		},
+		async estadoTopes() {
+			const id = await idOpcional();
+			const filas = await opcional<Record<string, unknown>>((a, b) => delTitular(db.from('estado_tope_gasto').select('*'), id).order('orden').order('nombre').range(a, b));
+			return filas?.map(normalizarEstadoTope) ?? null;
+		},
+		async topeGastoHoy() {
+			const id = await idOpcional();
+			const filas = await opcional<Record<string, unknown>>((a, b) => delTitular(db.from('tope_gasto_hoy').select('*'), id).range(a, b));
+			const r = filas?.[0];
+			if (!r) return null;
+			return {
+				hoy: String(r.hoy),
+				referencia_diaria: num(r.referencia_diaria) ?? 0,
+				gasto_hoy: num(r.gasto_hoy) ?? 0,
+				restante_hoy: num(r.restante_hoy) ?? 0,
+				gasto_total_hoy: num(r.gasto_total_hoy) ?? 0,
+				sin_categoria_hoy: num(r.sin_categoria_hoy) ?? 0,
+				topes: num(r.topes) ?? 0
+			} satisfies TopeGastoHoy;
+		},
+		async comprometidoProximo() {
+			const id = await idOpcional();
+			const filas = await opcional<Record<string, unknown>>((a, b) =>
+				delTitular(db.from('comprometido_proximo').select('*'), id).order('fecha', { nullsFirst: false }).order('nombre').range(a, b)
+			);
+			return filas?.map(normalizarComprometido) ?? null;
+		},
+		async comprometidoProximoResumen() {
+			const id = await idOpcional();
+			const filas = await opcional<Record<string, unknown>>((a, b) => delTitular(db.from('comprometido_proximo_resumen').select('*'), id).range(a, b));
+			const r = filas?.[0];
+			return r ? normalizarComprometidoResumen(r) : null;
+		},
+		async planDeuda() {
+			const id = await idOpcional();
+			const filas = await opcional<Record<string, unknown>>((a, b) => delTitular(db.from('plan_deuda_estado').select('*'), id).order('posicion').range(a, b));
+			return filas?.map(normalizarPlanItem) ?? null;
+		},
+		async planDeudaResumen() {
+			const id = await idOpcional();
+			const filas = await opcional<Record<string, unknown>>((a, b) => delTitular(db.from('plan_deuda_resumen').select('*'), id).range(a, b));
+			const r = filas?.[0];
+			return r ? normalizarPlanResumen(r) : null;
+		},
+		async agregarDeudaPlan(origen, referencia, nombre) {
+			const { data, error } = await db.rpc('agregar_deuda_plan', { p_origen: origen, p_referencia: referencia, p_nombre: nombre ?? null });
+			if (error && /ya está en el plan/.test(error.message)) throw new ErrorDuplicado(error.message);
+			revisar(error);
+			return String(data);
+		},
+		async ordenarPlanDeuda(ids) {
+			const { error } = await db.rpc('ordenar_plan_deuda', { p_ids: ids });
+			revisar(error);
+		},
+		async quitarDeudaPlan(id) {
+			const { error } = await db.from('plan_deuda').delete().eq('plan_deuda_id', id);
+			revisar(error);
+		},
+		async guardarColchon(objetivo, actual) {
+			const { error } = await db
+				.from('perfil')
+				.upsert({ usuario_id: await miId(), colchon_objetivo: objetivo, colchon_actual: actual, actualizado: new Date().toISOString() }, { onConflict: 'usuario_id' });
+			revisar(error);
+		},
+		async avisos() {
+			const id = await idOpcional();
+			const filas = await opcional<Record<string, unknown>>((a, b) => delTitular(db.from('aviso').select('*'), id).order('prioridad').range(a, b));
+			return (
+				filas?.map((r) => ({
+					tipo: r.tipo as Aviso['tipo'],
+					prioridad: num(r.prioridad) ?? 3,
+					clave: String(r.clave),
+					nombre: texto(r.nombre),
+					monto: num(r.monto),
+					cantidad: num(r.cantidad),
+					fecha: texto(r.fecha)
+				})) ?? null
+			);
+		},
 		async itemsFrecuentes() {
 			const filas =
 				(await opcional<Record<string, unknown>>((a, b) =>
@@ -453,6 +627,11 @@ export function crearFuenteSupabase(db: PostgrestClient<any, any, 'finanzas'>): 
 			return frecuentes(filas.map((r) => ({ nombre: String(r.nombre), precio: num(r.precio) ?? 0 })));
 		}
 	};
+
+	// En un hogar las vistas traen una fila por persona: se leen las del titular
+	function delTitular<Q>(q: Q, id: string | null): Q {
+		return id ? (q as unknown as { eq(columna: string, valor: string): Q }).eq('usuario_id', id) : q;
+	}
 
 	async function idOpcional(): Promise<string | null> {
 		return usuarioId ?? (await fuente.usuario())?.usuario_id ?? null;
@@ -475,6 +654,151 @@ export function crearFuenteSupabase(db: PostgrestClient<any, any, 'finanzas'>): 
 		revisar(error);
 	}
 	return fuente;
+}
+
+function normalizarMovimiento(r: Record<string, unknown>): MovimientoCategorizado {
+	const monto = num(r.monto) ?? 0;
+	return {
+		...(r as unknown as MovimientoCategorizado),
+		monto,
+		monto_total_compra: num(r.monto_total_compra),
+		cuota_actual: num(r.cuota_actual),
+		cuotas_total: num(r.cuotas_total),
+		comercio_clave: texto(r.comercio_clave),
+		categoria_banco: String(r.categoria_banco ?? r.categoria),
+		tipo_flujo_banco: (r.tipo_flujo_banco ?? r.tipo_flujo) as MovimientoCategorizado['tipo_flujo'],
+		origen_categoria: (r.origen_categoria as MovimientoCategorizado['origen_categoria']) ?? 'banco',
+		monto_banco: num(r.monto_banco) ?? monto,
+		cuotas_declaradas: num(r.cuotas_declaradas),
+		cuotas_por_declarar: r.cuotas_por_declarar === true
+	};
+}
+
+function normalizarTope(r: Record<string, unknown>): TopeGasto {
+	return {
+		tope_id: String(r.tope_id),
+		nombre: String(r.nombre ?? ''),
+		periodo: (r.periodo as TopeGasto['periodo']) ?? 'mes',
+		monto: num(r.monto) ?? 0,
+		categorias: Array.isArray(r.categorias) ? r.categorias.map(String) : [],
+		orden: num(r.orden) ?? 0,
+		activo: r.activo !== false
+	};
+}
+
+function normalizarEstadoTope(r: Record<string, unknown>): EstadoTopeGasto {
+	return {
+		tope_id: texto(r.tope_id),
+		nombre: String(r.nombre ?? ''),
+		periodo: (r.periodo as EstadoTopeGasto['periodo']) ?? 'mes',
+		categorias: Array.isArray(r.categorias) ? r.categorias.map(String) : [],
+		monto: num(r.monto),
+		inicio: String(r.inicio),
+		fin: String(r.fin),
+		dias_periodo: num(r.dias_periodo) ?? 1,
+		dias_transcurridos: num(r.dias_transcurridos) ?? 1,
+		gastado: num(r.gastado) ?? 0,
+		cantidad: num(r.cantidad) ?? 0,
+		restante: num(r.restante),
+		porcentaje: num(r.porcentaje),
+		proporcional: num(r.proporcional),
+		ritmo: num(r.ritmo),
+		equivalente_diario: num(r.equivalente_diario),
+		estado: (r.estado as EstadoTopeGasto['estado']) ?? 'ok',
+		orden: num(r.orden) ?? 0
+	};
+}
+
+function normalizarCompraCuotas(r: Record<string, unknown>): CompraEnCuotas {
+	return {
+		...(r as unknown as CompraEnCuotas),
+		monto_compra: num(r.monto_compra) ?? 0,
+		cuota: num(r.cuota) ?? 0,
+		cuota_actual: num(r.cuota_actual),
+		cuotas_total: num(r.cuotas_total) ?? 1,
+		cuotas_restantes: num(r.cuotas_restantes) ?? 0,
+		saldo: num(r.saldo) ?? 0,
+		declarada: r.declarada === true,
+		instancia: num(r.instancia) ?? 1,
+		movimientos: Array.isArray(r.movimientos) ? r.movimientos.map(String) : [String(r.movimiento_id)]
+	};
+}
+
+function normalizarComprometido(r: Record<string, unknown>): ComprometidoProximo {
+	return {
+		...(r as unknown as ComprometidoProximo),
+		monto: num(r.monto) ?? 0,
+		por_pagar: num(r.por_pagar) ?? 0,
+		estimado: r.estimado === true,
+		contado_sin_facturar: num(r.contado_sin_facturar),
+		cuotas_nuevas: num(r.cuotas_nuevas),
+		cuotas_tarjeta: num(r.cuotas_tarjeta),
+		saldo_vencido: num(r.saldo_vencido)
+	};
+}
+
+const MONTOS_COMPROMETIDO = [
+	'total', 'tarjetas_facturadas', 'tarjetas_estimadas', 'contado_sin_facturar', 'cuotas_tarjeta', 'cuotas_nuevas',
+	'saldo_vencido', 'creditos', 'dividendo', 'pagos_fijos', 'deudas_manuales', 'por_pagar'
+] as const;
+
+function normalizarComprometidoResumen(r: Record<string, unknown>): ComprometidoProximoResumen {
+	const montos = Object.fromEntries(MONTOS_COMPROMETIDO.map((k) => [k, num(r[k]) ?? 0])) as Record<(typeof MONTOS_COMPROMETIDO)[number], number>;
+	return {
+		ciclo: String(r.ciclo),
+		ciclo_inicio: String(r.ciclo_inicio),
+		ciclo_fin: String(r.ciclo_fin),
+		...montos,
+		ingreso_referencia: num(r.ingreso_referencia),
+		margen: num(r.margen)
+	};
+}
+
+function normalizarPlanItem(r: Record<string, unknown>): PlanDeudaItem {
+	return {
+		...(r as unknown as PlanDeudaItem),
+		posicion: num(r.posicion) ?? 0,
+		orden: num(r.orden) ?? 0,
+		monto_compra: num(r.monto_compra),
+		saldo_inicial: num(r.saldo_inicial) ?? 0,
+		saldo: num(r.saldo),
+		pagado: num(r.pagado),
+		avance_porcentaje: num(r.avance_porcentaje),
+		cuota_mensual: num(r.cuota_mensual),
+		cuotas_restantes: num(r.cuotas_restantes),
+		tasa_mensual: num(r.tasa_mensual),
+		cuotas_total: num(r.cuotas_total),
+		instancia: num(r.instancia)
+	};
+}
+
+function normalizarPlanResumen(r: Record<string, unknown>): PlanDeudaResumen {
+	const n = (k: string) => num(r[k]);
+	return {
+		meta_id: texto(r.meta_id),
+		meta_nombre: texto(r.meta_nombre),
+		meta_origen: (r.meta_origen as PlanDeudaResumen['meta_origen']) ?? null,
+		meta_saldo: n('meta_saldo'),
+		meta_saldo_inicial: n('meta_saldo_inicial'),
+		meta_pagado: n('meta_pagado'),
+		meta_avance_porcentaje: n('meta_avance_porcentaje'),
+		meta_cuota_mensual: n('meta_cuota_mensual'),
+		deudas: n('deudas') ?? 0,
+		deudas_saldadas: n('deudas_saldadas') ?? 0,
+		saldo_plan: n('saldo_plan') ?? 0,
+		saldo_inicial_plan: n('saldo_inicial_plan') ?? 0,
+		avance_plan_porcentaje: n('avance_plan_porcentaje'),
+		ingreso_referencia: n('ingreso_referencia'),
+		pagos_ciclo: n('pagos_ciclo') ?? 0,
+		topes_mes: n('topes_mes') ?? 0,
+		sobrante: n('sobrante'),
+		sobrante_sugerido: n('sobrante_sugerido'),
+		abono_sugerido: n('abono_sugerido'),
+		colchon_objetivo: n('colchon_objetivo'),
+		colchon_actual: n('colchon_actual') ?? 0,
+		colchon_falta: n('colchon_falta'),
+		colchon_porcentaje: n('colchon_porcentaje')
+	};
 }
 
 function normalizarCaja(r: Record<string, unknown>): CajaResumen {

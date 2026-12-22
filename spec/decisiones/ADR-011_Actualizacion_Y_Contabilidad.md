@@ -19,7 +19,7 @@ conciliación con el banco.
   `scripts/trabajador_actualizacion.py`: toma la solicitud, levanta Docker y floci si están apagados, extrae cada banco
   (un reintento, salvo login trabado o clave rechazada), carga la bodega, publica, toma la foto del balance y va dejando el
   avance por paso. La app lo consulta cada 4 segundos y recarga al terminar.
-- Una vez al día, desde las 7:00 (o apenas el equipo despierte), crea sola una solicitud `programada`.
+- Desde las 7:00, 13:00 y 20:00 (con hasta 15 minutos de desfase, o apenas el equipo despierte) crea sola una solicitud `programada`.
 - Estados: `ok`, `parcial` (algún banco falló o no cuadró, pero se publicó) y `error` (falló la carga o la publicación).
 - Una corrida del extractor solo cuenta si trae movimientos de cuenta; si no, la carga conserva la última buena.
 - El mismo agente sirve igual en una Raspberry o un mini PC.

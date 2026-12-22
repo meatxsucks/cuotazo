@@ -134,6 +134,20 @@ export interface Movimiento {
 	estado: EstadoMovimiento;
 }
 
+export type OrigenCategoria = 'banco' | 'movimiento' | 'comercio';
+
+// Movimiento con las correcciones de la persona (vista movimiento_categorizado)
+export interface MovimientoCategorizado extends Movimiento {
+	comercio_clave: string | null;
+	categoria_banco: string;
+	tipo_flujo_banco: TipoFlujo;
+	origen_categoria: OrigenCategoria;
+	/** monto original del banco; difiere de monto si hay cuotas declaradas */
+	monto_banco: number;
+	cuotas_declaradas: number | null;
+	cuotas_por_declarar: boolean;
+}
+
 export interface GastoDiario {
 	fecha: string;
 	categoria: string;
@@ -265,9 +279,12 @@ export interface Perfil {
 	meta_ahorro_mensual: number;
 	tope_carga_cuotas_pct: number;
 	actualizado: string | null;
+	/** null = sin meta de colchón */
+	colchon_objetivo?: number | null;
+	colchon_actual?: number;
 }
 
-export type PerfilEntrada = Omit<Perfil, 'actualizado'>;
+export type PerfilEntrada = Omit<Perfil, 'actualizado' | 'colchon_objetivo' | 'colchon_actual'>;
 
 export type GrupoCaja =
 	| 'sueldo'
@@ -522,13 +539,221 @@ export interface FiltroMovimientos {
 	tipo_flujo?: string;
 	estado?: string;
 	texto?: string;
+	/** solo compras "en cuotas" sin número de cuotas (vista categorizada) */
+	cuotas_por_declarar?: boolean;
 	limite?: number;
 	desplazamiento?: number;
 }
 
 export interface PaginaMovimientos {
-	filas: Movimiento[];
+	filas: MovimientoCategorizado[];
 	total: number;
+}
+
+export type PeriodoTope = 'dia' | 'semana' | 'mes' | 'anio';
+
+export interface TopeGasto {
+	tope_id: string;
+	nombre: string;
+	periodo: PeriodoTope;
+	monto: number;
+	categorias: string[];
+	orden: number;
+	activo: boolean;
+}
+
+export type TopeGastoEntrada = Omit<TopeGasto, 'tope_id'> & { tope_id: string | null };
+
+export type EstadoTope = 'ok' | 'sobre_ritmo' | 'excedido' | 'sin_categoria';
+
+// Tope activo en su período en curso; tope_id nulo = fila fija "Sin categoría" (vista estado_tope_gasto)
+export interface EstadoTopeGasto {
+	tope_id: string | null;
+	nombre: string;
+	periodo: PeriodoTope;
+	categorias: string[];
+	monto: number | null;
+	inicio: string;
+	fin: string;
+	dias_periodo: number;
+	dias_transcurridos: number;
+	gastado: number;
+	cantidad: number;
+	restante: number | null;
+	porcentaje: number | null;
+	/** lo que correspondía gastar a la fecha; en topes anuales, lo devengado */
+	proporcional: number | null;
+	ritmo: number | null;
+	equivalente_diario: number | null;
+	estado: EstadoTope;
+	orden: number;
+}
+
+export interface TopeGastoHoy {
+	hoy: string;
+	referencia_diaria: number;
+	gasto_hoy: number;
+	restante_hoy: number;
+	gasto_total_hoy: number;
+	sin_categoria_hoy: number;
+	topes: number;
+}
+
+export interface CategoriaSugerida {
+	movimiento_id: string;
+	comercio_clave: string;
+	categoria: string;
+	fuente: 'movimiento' | 'frecuente';
+	veces: number;
+}
+
+export interface CategorizacionPendiente {
+	mes: string;
+	cantidad: number;
+	monto: number;
+	con_sugerencia: number;
+	cuotas_por_declarar: number;
+	monto_cuotas_por_declarar: number;
+}
+
+export interface ReglaComercio {
+	comercio_clave: string;
+	categoria: string;
+}
+
+export interface CompraEnCuotas {
+	banco: string;
+	producto_nombre: string;
+	comercio_clave: string;
+	comercio: string | null;
+	categoria: string;
+	monto_compra: number;
+	fecha_desde: string;
+	fecha_hasta: string;
+	movimiento_id: string;
+	estado: EstadoMovimiento;
+	ultima_imputacion: string;
+	cuota: number;
+	cuota_actual: number | null;
+	cuotas_total: number;
+	declarada: boolean;
+	cuotas_restantes: number;
+	saldo: number;
+	/** 1, 2, … para compras iguales del mismo día */
+	instancia: number;
+	/** ids de todas las filas de la compra */
+	movimientos: string[];
+}
+
+export type OrigenPlanDeuda = 'producto' | 'compra' | 'manual';
+export type EstadoPlanDeuda = 'meta' | 'en_cola' | 'saldada' | 'no_encontrada';
+
+// Ítem del plan de deudas en el orden que eligió la persona (vista plan_deuda_estado)
+export interface PlanDeudaItem {
+	plan_deuda_id: string;
+	posicion: number;
+	orden: number;
+	origen: OrigenPlanDeuda;
+	nombre: string;
+	banco: string | null;
+	producto_tipo: string | null;
+	producto_nombre: string | null;
+	comercio_clave: string | null;
+	monto_compra: number | null;
+	fecha: string | null;
+	deuda_manual_id: string | null;
+	saldo_inicial: number;
+	/** null si la deuda ya no aparece */
+	saldo: number | null;
+	pagado: number | null;
+	avance_porcentaje: number | null;
+	cuota_mensual: number | null;
+	cuotas_restantes: number | null;
+	tasa_mensual: number | null;
+	estado: EstadoPlanDeuda;
+	/** Solo en origen compra */
+	cuotas_total: number | null;
+	instancia: number | null;
+}
+
+export interface PlanDeudaResumen {
+	meta_id: string | null;
+	meta_nombre: string | null;
+	meta_origen: OrigenPlanDeuda | null;
+	meta_saldo: number | null;
+	meta_saldo_inicial: number | null;
+	meta_pagado: number | null;
+	meta_avance_porcentaje: number | null;
+	meta_cuota_mensual: number | null;
+	deudas: number;
+	deudas_saldadas: number;
+	saldo_plan: number;
+	saldo_inicial_plan: number;
+	avance_plan_porcentaje: number | null;
+	ingreso_referencia: number | null;
+	pagos_ciclo: number;
+	topes_mes: number;
+	/** ingreso − pagos del ciclo − topes llevados a mes; puede ser negativo */
+	sobrante: number | null;
+	sobrante_sugerido: number | null;
+	abono_sugerido: number | null;
+	colchon_objetivo: number | null;
+	colchon_actual: number;
+	colchon_falta: number | null;
+	colchon_porcentaje: number | null;
+}
+
+// Pago del ciclo de sueldo siguiente; el desglose solo viene en tarjetas estimadas
+export interface ComprometidoProximo {
+	ciclo: string;
+	ciclo_inicio: string;
+	ciclo_fin: string;
+	clave: string;
+	origen: OrigenCompromiso | (string & {});
+	nombre: string;
+	acreedor: string | null;
+	fecha: string | null;
+	monto: number;
+	por_pagar: number;
+	estimado: boolean;
+	contado_sin_facturar: number | null;
+	cuotas_nuevas: number | null;
+	cuotas_tarjeta: number | null;
+	saldo_vencido: number | null;
+}
+
+export interface ComprometidoProximoResumen {
+	ciclo: string;
+	ciclo_inicio: string;
+	ciclo_fin: string;
+	total: number;
+	tarjetas_facturadas: number;
+	tarjetas_estimadas: number;
+	contado_sin_facturar: number;
+	cuotas_tarjeta: number;
+	cuotas_nuevas: number;
+	saldo_vencido: number;
+	creditos: number;
+	dividendo: number;
+	pagos_fijos: number;
+	deudas_manuales: number;
+	por_pagar: number;
+	ingreso_referencia: number | null;
+	margen: number | null;
+}
+
+export type TipoAviso = 'pago_con_linea' | 'pago_minimo' | 'tope_excedido' | 'cuotas_por_declarar' | 'sin_categoria';
+
+export interface Aviso {
+	tipo: TipoAviso;
+	/** 1 alta a 3 baja */
+	prioridad: number;
+	/** estable, para recordar los descartados */
+	clave: string;
+	nombre: string | null;
+	monto: number | null;
+	cantidad: number | null;
+	fecha: string | null;
 }
 
 // desde/hasta filtran por fecha_imputacion
@@ -600,4 +825,32 @@ export interface FuenteDatos {
 	usoCredito(): Promise<UsoCredito[] | null>;
 	topesCredito(): Promise<TopeCredito[] | null>;
 	guardarTopeCredito(t: TopeCredito): Promise<void>;
+	/** null = la migración de categorización aún no está aplicada */
+	categoriasSugeridas(): Promise<CategoriaSugerida[] | null>;
+	categorizacionPendiente(): Promise<CategorizacionPendiente[] | null>;
+	reglasComercio(): Promise<ReglaComercio[] | null>;
+	/** categoría null borra la corrección */
+	categorizarMovimiento(movimientoId: string, categoria: string | null): Promise<void>;
+	/** devuelve cuántos movimientos quedan categorizados por la regla */
+	categorizarComercio(comercioClave: string, categoria: string | null): Promise<number>;
+	/** cuotas null borra la declaración; 1 = revisada, al contado */
+	declararCuotas(movimientoId: string, cuotas: number | null): Promise<void>;
+	comprasEnCuotas(): Promise<CompraEnCuotas[] | null>;
+	topesGasto(): Promise<TopeGasto[] | null>;
+	guardarTopeGasto(t: TopeGastoEntrada): Promise<void>;
+	borrarTopeGasto(id: string): Promise<void>;
+	/** deja los topes en el orden dado */
+	ordenarTopesGasto(ids: string[]): Promise<void>;
+	estadoTopes(): Promise<EstadoTopeGasto[] | null>;
+	topeGastoHoy(): Promise<TopeGastoHoy | null>;
+	comprometidoProximo(): Promise<ComprometidoProximo[] | null>;
+	comprometidoProximoResumen(): Promise<ComprometidoProximoResumen | null>;
+	planDeuda(): Promise<PlanDeudaItem[] | null>;
+	planDeudaResumen(): Promise<PlanDeudaResumen | null>;
+	/** referencia: producto 'banco:tipo:nombre'; compra cualquier movimiento_id; manual deuda_manual_id */
+	agregarDeudaPlan(origen: OrigenPlanDeuda, referencia: string, nombre?: string | null): Promise<string>;
+	ordenarPlanDeuda(ids: string[]): Promise<void>;
+	quitarDeudaPlan(id: string): Promise<void>;
+	guardarColchon(objetivo: number | null, actual: number): Promise<void>;
+	avisos(): Promise<Aviso[] | null>;
 }

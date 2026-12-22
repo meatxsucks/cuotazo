@@ -1,6 +1,7 @@
-"""Atiende las solicitudes de actualización de la app y la corrida diaria: extrae los bancos, carga la bodega y publica."""
+"""Atiende las solicitudes de actualización de la app y las corridas programadas: extrae los bancos, carga la bodega y publica."""
 import datetime as dt
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -14,7 +15,8 @@ import psycopg
 
 RAIZ = Path(__file__).resolve().parent.parent
 BANCOS = ["santander", "falabella", "bci"]
-HORA_PROGRAMADA = 7
+HORAS_PROGRAMADAS = (7, 13, 20)
+DESFASE_MAXIMO = 15  # minutos
 ZONA = ZoneInfo("America/Santiago")
 DIR_FPC = Path.home() / ".fpc"
 PATH = f"{RAIZ}/scripts/linux:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
@@ -101,25 +103,38 @@ def extraer(banco, env):
     return resultado
 
 
+def inicio_franja(ahora):
+    """Inicio (con desfase) de la franja programada vigente hoy, o None si todavía no parte ninguna."""
+    vigente = None
+    for hora in HORAS_PROGRAMADAS:
+        # El desfase sale de la fecha y la hora para no cambiar entre una revisión y otra
+        semilla = hashlib.sha256(f"{ahora.date()} {hora}".encode()).digest()
+        inicio = ahora.replace(hour=hora, minute=semilla[0] % DESFASE_MAXIMO, second=0, microsecond=0)
+        if ahora >= inicio:
+            vigente = inicio
+    return vigente
+
+
 def solicitud_pendiente(cur, usuario):
-    """Toma la solicitud pendiente más antigua; crea la programada de la mañana si corresponde."""
+    """Toma la solicitud pendiente más antigua; crea la programada de la franja si corresponde."""
     cur.execute("""
         update finanzas.solicitud_actualizacion set estado = 'error', terminada = now(), detalle = 'se interrumpió'
         where usuario_id = %s and estado = 'corriendo' and iniciada < now() - interval '40 minutes'
     """, (usuario,))
     ahora = dt.datetime.now(ZONA)
-    # La corrida diaria parte desde las 7:00; si el equipo estaba dormido, apenas despierte, y si falla se reintenta cada 30 minutos
-    if ahora.hour >= HORA_PROGRAMADA:
+    inicio = inicio_franja(ahora)
+    # Un equipo que despierta tarde solo corre la franja vigente; si falla se reintenta cada 30 minutos
+    if inicio:
         cur.execute("""
             insert into finanzas.solicitud_actualizacion (usuario_id, origen)
             select %s, 'programada'
             where not exists (select 1 from finanzas.solicitud_actualizacion
                               where usuario_id = %s
-                                and (creada at time zone 'America/Santiago')::date = %s
+                                and creada >= %s
                                 and (estado in ('ok', 'parcial', 'pendiente', 'corriendo')
                                      or (origen = 'programada' and creada > now() - interval '30 minutes')))
             on conflict do nothing
-        """, (usuario, usuario, ahora.date()))
+        """, (usuario, usuario, inicio))
     cur.execute("""
         select solicitud_id from finanzas.solicitud_actualizacion
         where usuario_id = %s and estado = 'pendiente' order by creada limit 1

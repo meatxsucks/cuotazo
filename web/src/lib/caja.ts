@@ -71,6 +71,16 @@ export function aPagarTarjeta(d: DeudaProducto): number | null {
 	return d.pago_minimo;
 }
 
+export type EstadoTarjeta = 'pagado' | 'minimo' | 'vencido' | 'pendiente';
+
+/** 'minimo' y 'vencido' solo aplican pasada la fecha de pago; misma tolerancia de 1% que pagos_ciclo */
+export function estadoTarjeta(d: DeudaProducto, hoy: string): EstadoTarjeta {
+	const pagado = d.monto_pagado ?? 0;
+	if (aPagarTarjeta(d) === 0 || (d.monto_facturado != null && pagado >= 0.99 * d.monto_facturado)) return 'pagado';
+	if (!d.proximo_vencimiento || d.proximo_vencimiento >= hoy) return 'pendiente';
+	return d.pago_minimo != null && pagado > 0 && pagado >= 0.99 * d.pago_minimo ? 'minimo' : 'vencido';
+}
+
 function enRango(f: string | null, desde: string, hasta: string): f is string {
 	return !!f && f >= desde && f <= hasta;
 }

@@ -32,7 +32,7 @@
 	{@render children()}
 {:else}
 	<div class="app">
-		<Navegacion modoDemo={data.modoDemo} email={data.email} nombre={data.nombre} />
+		<Navegacion modoDemo={data.modoDemo} email={data.email} nombre={data.nombre} pendientes={data.porCategorizar} />
 		<main class:cargando={!!navigating.to}>
 			{#if data.vinculado}
 				<div class="estado-datos">

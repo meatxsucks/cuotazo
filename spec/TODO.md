@@ -45,6 +45,17 @@ Cada fase termina con algo que se puede demostrar. No se pasa de fase sin cumpli
 - [ ] Cuadratura del estado CMR: el estado no trae saldo anterior (hoy queda como no evaluable)
 - [ ] Día de corte del sueldo desde `finanzas.perfil.dia_pago` hacia la bodega (hoy fijo en 25)
 - [ ] Versión React (Expo) en `app/` con paridad; reemplazar la de Svelte cuando esté aprobada
+- [ ] Aplicar en Neon solo `0014` a `0017` (`scripts/aplicar_migraciones_neon.sh --desde 0014 --hasta 0017`) y recargar el esquema de la Data API ([[ADR-013_Categorizacion_Topes_Y_Plan_De_Deudas]])
+- [ ] Probar el modo por rango de `aplicar_migraciones_neon.sh` contra una base desechable (solo se probaron la lectura de la URL y la selección de archivos)
+- [x] Web: leer `movimiento_categorizado` y `gasto_diario_categorizado`; Resumen con topes, plan de deudas, próximo ciclo y avisos; `/ajustes` para topes, plan y colchón
+- [x] Web: pantalla `/categorizar` (categorizar movimientos y comercios, aceptar sugerencias, declarar cuotas; `?ver=cuotas` desde el aviso)
+- [ ] Web: probar `/categorizar` contra Supabase con `0014` aplicada (solo se probó en modo demo), incluido el filtro `cuotas_por_declarar`
+- [ ] Web: el libro de cuenta (`/contabilidad`) muestra la categoría sin el editor ni su origen
+- [ ] `agente_leer` entrega `movimiento` sin las correcciones de categoría
+- [ ] `plan_ajuste` busca `deuda_cuota_mes` del mes en curso (mismo problema que tenía `credito_mes`)
+- [ ] `gasto_dia` reconoce pagos fijos por monto exacto: los que varían (UF) se cuentan como variables
+- [ ] Reglas por comercio dependen de que la bodega normalice el comercio igual entre corridas; vigilar `sin_categoria` tras cambios de reglas
+- [ ] Compras del plan cuyo banco deja de informarlas quedan con saldo residual (ver `compra_en_cuotas.ultima_imputacion`)
 - **Término:** el Resumen muestra plata real que calza con los saldos de los bancos y sirve para decidir cuánto gastar.
 
 ## Backlog
@@ -70,7 +81,10 @@ Cada fase termina con algo que se puede demostrar. No se pasa de fase sin cumpli
 
 ## Fase 6 — Categorización y transferencias internas
 - [x] Pagos de tarjeta y traspasos propios como `transferencia_interna` / `pago_deuda`, fuera del gasto
-- [ ] Bajar el gasto sin categoría (hoy ~17%) bajo 10% con más reglas
+- [ ] Bajar el gasto sin categoría (medido sobre el monto histórico) bajo 10% con más reglas
+- [ ] Movimientos de cuenta Santander con glosa vacía: no hay patrón que los categorice; revisar el extractor
+- [ ] Intermediarios de pago (MercadoPago, Upago, Kushki y similares) sin comercio final: categorizar por el detalle tras `*`
+- [ ] Sin categoría para notaría y trámites, peluquería y cuidado personal; definir si se crean o a cuál se asignan
 - **Término:** un pago de tarjeta no aparece como gasto; menos de 10% del gasto queda sin categoría.
 
 ## Fase 7 — Análisis, alertas y bancos reales

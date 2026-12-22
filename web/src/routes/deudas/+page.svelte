@@ -1,14 +1,27 @@
 <script lang="ts">
+	import BarraProgreso from '$lib/componentes/BarraProgreso.svelte';
 	import BarraUso from '$lib/componentes/BarraUso.svelte';
+	import CreditoDelMes from '$lib/componentes/CreditoDelMes.svelte';
+	import TopesCredito from '$lib/componentes/TopesCredito.svelte';
 	import GraficoBarras, { type Serie } from '$lib/componentes/GraficoBarras.svelte';
 	import Leyenda from '$lib/componentes/Leyenda.svelte';
 	import Vacio from '$lib/componentes/Vacio.svelte';
 	import type { DeudaProducto } from '$lib/datos/tipos';
-	import { aPagarTarjeta } from '$lib/caja';
-	import { diasEntre, hoyChile, listaMeses, sumarMeses } from '$lib/fechas';
+	import { aPagarTarjeta, estadoTarjeta } from '$lib/caja';
+	import { diasEntre, listaMeses, sumarMeses } from '$lib/fechas';
 	import { clp, fecha, fechaHora, mesCorto, mesLargo, monto, NOMBRES_DEUDA, nombreBanco, porcentaje, uf } from '$lib/formato';
 
-	let { data } = $props();
+	let { data, form } = $props();
+
+	const ESTADO_PLAN: Record<string, string> = { meta: 'Meta actual', en_cola: 'En cola', saldada: 'Saldada', no_encontrada: 'No encontrada' };
+
+	function textoPago(d: DeudaProducto): string {
+		const estado = estadoTarjeta(d, data.hoy);
+		if (estado === 'pagado') return 'Pagado';
+		if (estado === 'minimo') return 'Mínimo pagado';
+		const dias = diasEntre(data.hoy, d.proximo_vencimiento!);
+		return `Pagar ${dias < 0 ? 'vencido' : dias === 0 ? 'hoy' : dias === 1 ? 'mañana' : `en ${dias} días`} · ${fecha(d.proximo_vencimiento)}`;
+	}
 
 	const ORDEN = ['tarjeta', 'linea', 'consumo', 'hipotecario'];
 	const deudas = $derived([...data.deudas].sort((a, b) => ORDEN.indexOf(a.tipo) - ORDEN.indexOf(b.tipo) || a.nombre.localeCompare(b.nombre)));
@@ -58,6 +71,54 @@
 		<a class="boton" href="/deudas/anotadas">Deudas anotadas y límites</a>
 	</header>
 
+	<section class="tarjeta">
+		<div class="tarjeta-cabecera">
+			<div>
+				<h2>Plan para salir de deudas</h2>
+				{#if data.planResumen?.deudas}
+					<p class="tenue">
+						{data.planResumen.deudas_saldadas} de {data.planResumen.deudas} saldadas · quedan {clp(data.planResumen.saldo_plan)}
+					</p>
+				{/if}
+			</div>
+			<a href="/ajustes#plan">Ordenar</a>
+		</div>
+		{#if data.plan === null}
+			<p class="tenue">El plan de deudas necesita una actualización de la base de datos que aún no está aplicada.</p>
+		{:else if !data.plan.length}
+			<p class="tenue">Aún no armas tu plan. <a href="/ajustes#plan">Elige qué deuda pagar primero</a>.</p>
+		{:else}
+			<ol class="plan">
+				{#each data.plan as p (p.plan_deuda_id)}
+					<li class:meta={p.estado === 'meta'} class:saldada={p.estado === 'saldada'}>
+						<div class="fila-plan">
+							<span class="pos num">{p.posicion}</span>
+							<span class="cuerpo-plan">
+								<strong>{p.nombre}</strong>
+								<span class="tenue">
+									{ESTADO_PLAN[p.estado]}{p.cuota_mensual ? ` · cuota ${clp(p.cuota_mensual)}` : ''}{p.cuotas_restantes ? ` · ${p.cuotas_restantes} cuotas` : ''}{p.tasa_mensual != null ? ` · ${porcentaje(p.tasa_mensual, 2)} mensual` : ''}
+								</span>
+							</span>
+							<span class="num saldo-plan">{clp(p.saldo)}</span>
+						</div>
+						{#if p.saldo != null && p.saldo_inicial > 0}
+							<BarraProgreso valor={p.pagado ?? 0} limite={p.saldo_inicial} alto={6} />
+							<p class="tenue chica">Pagado {clp(p.pagado)} de {clp(p.saldo_inicial)} · {porcentaje(p.avance_porcentaje)}</p>
+						{/if}
+					</li>
+				{/each}
+			</ol>
+		{/if}
+	</section>
+
+	{#if data.credito}
+		<CreditoDelMes credito={data.credito} tope={data.tope} ingresoDeclarado={data.ingresoDeclarado} />
+	{/if}
+
+	{#if data.topesCredito}
+		<TopesCredito ciclo={data.topesCredito.ciclo} filas={data.topesCredito.filas} hoy={data.hoy} editable={data.rol !== 'miembro'} error={form?.error ?? null} />
+	{/if}
+
 	{#if !deudas.length}
 		<div class="tarjeta"><Vacio icono="deudas" titulo="Sin productos de crédito">No encontramos tarjetas, líneas ni créditos asociados.</Vacio></div>
 	{:else}
@@ -92,8 +153,11 @@
 								<p class="tenue">{nombreBanco(d.banco)}</p>
 							</div>
 							{#if d.proximo_vencimiento}
-								{@const dias = diasEntre(hoyChile(), d.proximo_vencimiento)}
-								<span class="insignia" class:aviso={dias <= 5}>Pagar {dias <= 0 ? 'hoy' : dias === 1 ? 'mañana' : `en ${dias} días`} · {fecha(d.proximo_vencimiento)}</span>
+								{@const dias = diasEntre(data.hoy, d.proximo_vencimiento)}
+								{@const estado = d.tipo === 'tarjeta' ? estadoTarjeta(d, data.hoy) : 'pendiente'}
+								<span class="insignia" class:aviso={estado === 'vencido' || (estado === 'pendiente' && dias <= 5)} class:acento={estado === 'pagado'}>
+									{textoPago(d)}
+								</span>
 							{/if}
 						</header>
 						{#if d.cupo_total}
@@ -224,6 +288,70 @@
 </div>
 
 <style>
+	.chica {
+		font-size: 0.78rem;
+	}
+
+	.plan {
+		list-style: none;
+		padding: 0;
+		margin: 0;
+		display: flex;
+		flex-direction: column;
+		gap: 12px;
+	}
+
+	.plan li {
+		display: flex;
+		flex-direction: column;
+		gap: 6px;
+		padding: 10px 12px;
+		border-radius: 12px;
+		border: 1px solid var(--borde);
+	}
+
+	.plan li.meta {
+		border-color: var(--acento);
+		background: var(--acento-suave);
+	}
+
+	.plan li.saldada {
+		opacity: 0.65;
+	}
+
+	.fila-plan {
+		display: flex;
+		align-items: center;
+		gap: 10px;
+	}
+
+	.pos {
+		display: grid;
+		place-items: center;
+		flex: none;
+		width: 26px;
+		height: 26px;
+		border-radius: 999px;
+		background: var(--superficie-2);
+		font-weight: 700;
+		font-size: 0.8rem;
+	}
+
+	.cuerpo-plan {
+		flex: 1;
+		min-width: 0;
+		display: flex;
+		flex-direction: column;
+	}
+
+	.cuerpo-plan .tenue {
+		font-size: 0.76rem;
+	}
+
+	.saldo-plan {
+		font-weight: 650;
+	}
+
 	.cifras {
 		display: grid;
 		grid-template-columns: repeat(2, minmax(0, 1fr));

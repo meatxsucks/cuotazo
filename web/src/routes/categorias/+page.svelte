@@ -11,6 +11,7 @@
 	import { clp, mesCorto, mesLargo, porcentaje } from '$lib/formato';
 
 	let { data } = $props();
+	const puedeEditar = $derived(data.rol !== 'miembro');
 
 	const meses = $derived(listaMeses(data.mes, 6));
 	const matriz = $derived.by(() => {
@@ -142,7 +143,7 @@
 				{#if data.movimientos.length}
 					<ul class="movs">
 						{#each data.movimientos as m (m.movimiento_id)}
-							<FilaMovimiento {m} conFecha />
+							<FilaMovimiento {m} conFecha editable={puedeEditar} />
 						{/each}
 					</ul>
 				{:else}

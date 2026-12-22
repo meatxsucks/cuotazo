@@ -40,6 +40,7 @@ extractores (Mac) → fpc-raw/productos/<banco>/ → carga a bodega (stage → d
 | cuota_actual | int | |
 | cuotas_total | int | |
 | estado | text | `contable`, `no_facturado`, `facturado`, `pendiente` |
+| comercio_clave | text | solo Supabase: columna generada (`stored`) con `finanzas.comercio_clave(comercio, glosa)`; la Lambda no la publica ([[ADR-013_Categorizacion_Topes_Y_Plan_De_Deudas]]) |
 
 ### `gasto_diario` (grano: usuario, fecha, categoría)
 usuario_id, fecha, categoria, monto_gasto (positivo), cantidad. Solo `tipo_flujo` in (`gasto`, `interes_comision`).
@@ -150,8 +151,32 @@ Alertas de presupuesto ([[ADR-006_Alertas_Presupuesto]]). RLS de lectura y escri
 
 ### `perfil` (solo Supabase; lo edita el usuario en la app)
 usuario_id (clave, por defecto `mi_usuario_id()`), ingreso_mensual_neto (bigint, nulo = usar el detectado), dia_pago (1–31),
-meta_ahorro_mensual (bigint, por defecto 0), tope_carga_cuotas_pct (int 1–100, por defecto 30), actualizado (timestamptz).
+meta_ahorro_mensual (bigint, por defecto 0), tope_carga_cuotas_pct (int 1–100, por defecto 30), actualizado (timestamptz),
+colchon_objetivo (bigint ≥ 0, nulo = sin meta) y colchon_actual (bigint ≥ 0, por defecto 0), ambos manuales.
 RLS de lectura y escritura por dueño.
+
+### Categorización, topes y plan de deudas (solo Supabase; los edita el titular, la Lambda no los toca)
+[[ADR-013_Categorizacion_Topes_Y_Plan_De_Deudas]]. Todas con `usuario_id` por defecto `finanzas.mi_usuario_id()`,
+escritura solo del dueño y sin FK a `movimiento` (la Lambda borra y reinserta). La lectura del hogar sigue la visibilidad
+del dato: correcciones y declaraciones con `producto_visible` (como `movimiento`), reglas por comercio con
+`agregado_visible`, ítems del plan `producto` o `compra` con `producto_visible` y `manual` con el hogar; `tope_gasto` con
+el hogar.
+
+- `categoria_movimiento`: movimiento_id, categoria, banco, producto_nombre, fecha, comercio_clave, monto, actualizado. Clave
+  (usuario_id, movimiento_id). banco, producto_nombre, fecha, comercio_clave y monto se guardan para la visibilidad del
+  hogar y para recuperar la corrección si el id cambia al republicar.
+- `categoria_comercio`: comercio_clave (1–120), categoria, actualizado. Clave (usuario_id, comercio_clave).
+- `cuota_declarada`: movimiento_id, cuotas (1–60), banco, producto_nombre, fecha, comercio_clave, monto (< 0), actualizado.
+  Clave (usuario_id, movimiento_id).
+- `tope_gasto`: tope_id (uuid), nombre (1–40), periodo (`dia`, `semana`, `mes`, `anio`), monto (> 0), categorias
+  (`categoria[]`, 1 a 16, sin `sin_categoria`, `transferencia_interna`, `pago_tarjeta_credito`, `pago_credito` ni ingresos),
+  orden, activo, creado, actualizado.
+- `plan_deuda`: plan_deuda_id (uuid), orden, origen (`producto`, `compra`, `manual`), nombre (opcional, 1–80; si falta se usa
+  el de la deuda), saldo_inicial (≥ 0, se guarda al agregar), agregado, actualizado, y la referencia según origen:
+  `producto` → banco, producto_tipo, producto_nombre; `compra` → banco, producto_nombre, comercio_clave, monto_compra,
+  cuotas_total, instancia, fecha;
+  `manual` → deuda_manual_id (FK compuesta con usuario_id a `deuda_manual`, se borra en cascada). Se agrega con
+  `agregar_deuda_plan` y se reordena con `ordenar_plan_deuda`; nombre y orden también se editan directo.
 
 ## Vistas (solo Supabase, `security_invoker = true`, lectura `authenticated`)
 
@@ -160,8 +185,11 @@ Calculan sobre las tablas publicadas, así que respetan RLS: cada usuario ve sol
 de los últimos 3 meses anteriores con `resumen_mensual.ingresos > 0`.
 
 - `credito_mes` (usuario, mes; mes en curso y 5 anteriores): compras_cuotas_monto y compras_cuotas_cantidad (movimientos de
-  tarjeta, `gasto`, `cuotas_total > 1` con `cuota_actual = 1` imputada en el mes o sin cuota actual y fecha de compra en el mes;
-  suma `monto_total_compra` o el monto), cuotas_mes (`deuda_cuota_mes`), ingreso_referencia, carga_porcentaje.
+  tarjeta de `movimiento_categorizado`, `gasto`, `cuotas_total > 1` con `cuota_actual = 1` imputada en el mes o sin cuota
+  actual y fecha de compra en el mes; suma `monto_total_compra` o el monto; incluye cuotas declaradas), cuotas_mes
+  (`deuda_cuota_mes`: en el mes en curso, por producto, del primer mes con cuotas de ese producto desde el actual, que es el
+  de su próximo pago; en meses pasados, del mes exacto), ingreso_referencia, carga_porcentaje y mes_cuotas (el menor mes de
+  `deuda_cuota_mes` usado; nulo si no hay).
 - `estado_presupuesto` (presupuesto, mes; mes en curso y 5 anteriores): presupuesto_id, tipo, categoria, mes, recurrente,
   limite (CLP o %), consumido (categoría y total desde `gasto_diario`; compras y carga desde `credito_mes`), porcentaje,
   proyectado_cierre (solo mes en curso: lineal `consumido × días del mes ÷ día de hoy`; en carga = consumido),
@@ -184,7 +212,9 @@ de los últimos 3 meses anteriores con `resumen_mensual.ingresos > 0`.
 - `pagos_ciclo` (usuario, ciclo en curso y siguiente, clave): pagos del ciclo 25 → 24 con origen `pago_fijo`,
   `deuda_manual`, `tarjeta`, `dividendo` y `credito`. Columnas: ciclo, ciclo_inicio, ciclo_fin, en_curso, clave, origen,
   nombre, acreedor, fecha, monto, monto_minimo, pagado_banco, automatico, estimado, marcado, estado (`pagado`, `minimo`,
-  `pendiente`), por_pagar, por_pagar_minimo y comprometido (lo que sale de la caja del ciclo). Reglas en [[ADR-009_Mes_Y_Carro]].
+  `pendiente`), por_pagar, por_pagar_minimo, comprometido (lo que sale de la caja del ciclo) y pagado_manual. Reglas en
+  [[ADR-009_Mes_Y_Carro]]. Las tarjetas salen de `estimacion_tarjeta` (la estimada del ciclo siguiente incluye cuotas
+  declaradas). Los pagos de créditos y de tarjeta se detectan con la categoría del banco, no con la corregida.
 - `lo_que_viene` (usuario, compromiso; ciclo en curso): lo que falta pagar según `pagos_ciclo` (por_pagar > 0). Columnas:
   ciclo, origen, nombre, acreedor, fecha, monto (= por_pagar) y monto_minimo (= por_pagar_minimo), proximo_sueldo, saldo_hoy,
   total_comprometido y disponible_para_vivir_ajustado (= saldo_hoy − total_comprometido). Sin pendientes no hay filas: usar
@@ -200,6 +230,109 @@ de los últimos 3 meses anteriores con `resumen_mensual.ingresos > 0`.
 - `liberacion_cuotas` (usuario, mes desde el en curso hasta el último de `deuda_cuota_mes`, meses sin cuotas en 0):
   compromisos, carga_pct, bajo_tope y mes_bajo_tope (primer mes desde el cual la carga queda ≤ tope si no hay compras nuevas;
   nulo si no ocurre en el horizonte).
+
+### Categorización ([[ADR-013_Categorizacion_Topes_Y_Plan_De_Deudas]])
+
+Las vistas de gasto (`gasto_referencia`, `plan_ajuste_categoria`, `estado_presupuesto`, `presupuesto_sugerido`,
+`estado_sobre`, `resultado_mensual`, `libro`, `credito_mes`, `pagos_ciclo`) leen las vistas categorizadas. La app debe leer
+`movimiento_categorizado` y `gasto_diario_categorizado` en lugar de `movimiento` y `gasto_diario`. Sin correcciones ni
+declaraciones dan exactamente lo publicado.
+
+- `movimiento_categorizado` (grano de `movimiento`): las 16 columnas de `movimiento` en el mismo orden, con categoria y
+  tipo_flujo corregidos, más comercio_clave, categoria_banco, tipo_flujo_banco, origen_categoria (`banco`, `movimiento`,
+  `comercio`), monto_banco (monto original), cuotas_declaradas (N declarado, nulo si no hay) y cuotas_por_declarar (cargo
+  elegible sin declaración cuya glosa dice cuota o cuotas). Prioridad: corrección del movimiento > corrección huérfana
+  recuperada (mismo banco, producto, comercio_clave y monto, ±3 días, el candidato más cercano sin corrección propia; nunca
+  en dos movimientos) > regla del comercio (solo a `gasto`; una categoría de ingreso solo a abonos) > banco. Con cuotas declaradas N > 1 la fila es la cuota 1 de N: monto = total / N redondeado,
+  monto_total_compra = total, cuota_actual = 1, cuotas_total = N. La declaración solo aplica a tarjeta, `gasto`, cargo,
+  sin cuotas del banco y estado `no_facturado` o `pendiente`; al facturarse deja de aplicar sola.
+- `gasto_diario_categorizado` (usuario, fecha, categoría): mismas columnas que `gasto_diario`.
+- `categoria_sugerida` (movimiento `sin_categoria` de tipo `gasto` con comercio): movimiento_id, comercio_clave, categoria,
+  fuente (`movimiento` = ya corregiste ese comercio; `frecuente` = categoría más usada del comercio), veces.
+- `categorizacion_pendiente` (usuario, mes de imputación; solo `gasto`): cantidad y monto sin categoría, con_sugerencia,
+  cuotas_por_declarar y monto_cuotas_por_declarar.
+
+### Topes de gasto
+
+- `gasto_dia` (usuario, fecha de imputación; `gasto` e `interes_comision`): gasto_total, cuotas_anteriores (cuota 2 en
+  adelante), fijos (dividendo o monto exacto de un `pago_fijo` activo de la misma categoría), intereses, gasto (el resto:
+  variable) y cantidad (de variables).
+- `estado_tope_gasto` (tope activo del titular del hogar, período en curso; más una fila fija "Sin categoría"): tope_id (nulo en la
+  fila sin categoría), nombre, periodo, categorias, monto, inicio, fin, dias_periodo, dias_transcurridos (incluye hoy),
+  gastado (`gasto_diario_categorizado` de sus categorías desde inicio hasta hoy), cantidad, restante, porcentaje,
+  proporcional (monto × días transcurridos / días del período; en `anio` es lo devengado a la fecha), ritmo (gastado −
+  proporcional), equivalente_diario (mes / 30, semana / 7, año / 365), estado (`excedido`, `sobre_ritmo` salvo en `dia`,
+  `ok`; `sin_categoria` en la fila fija) y orden (la fila fija va al final). Períodos: hoy; lunes a domingo; mes calendario;
+  año calendario; sin arrastre. La fila "Sin categoría" es del mes calendario y deja nulos monto y derivados.
+- `tope_gasto_hoy` (una fila, la del titular del hogar): hoy, referencia_diaria (suma de equivalentes diarios de los topes activos), gasto_hoy
+  (variable de `gasto_dia`), restante_hoy, gasto_total_hoy, sin_categoria_hoy y topes (cantidad activa).
+
+### Próximo ciclo comprometido
+
+- `estimacion_tarjeta` (tarjeta con monto facturado > 0 y próximo vencimiento): banco, nombre, fecha_facturacion, proximo_vencimiento,
+  monto_facturado, pago_minimo, pagado, vencimiento_estimado (= vencimiento + 1 mes), contado_sin_facturar (cargos sin
+  cuotas posteriores a la facturación), cuotas_declaradas (cuota 1 de las declaradas, menos lo que `cuotas_mes` exceda en
+  $1.000 o más a la próxima cuota de las compras ya facturadas, sin bajar de 0), cuotas_mes (`deuda_cuota_mes` del mes
+  siguiente al vencimiento), mes_cuotas, saldo_vencido (lo facturado sin pagar si ya venció) y estimado (= la suma de
+  los cuatro).
+- `comprometido_proximo` (filas del ciclo siguiente de `pagos_ciclo`): ciclo, ciclo_inicio, ciclo_fin, clave, origen,
+  nombre, acreedor, fecha, monto, por_pagar, estimado y, solo en tarjetas estimadas, contado_sin_facturar, cuotas_nuevas,
+  cuotas_tarjeta y saldo_vencido (suman `monto`).
+- `comprometido_proximo_resumen` (usuario, ciclo siguiente): total, tarjetas_facturadas, tarjetas_estimadas,
+  contado_sin_facturar, cuotas_tarjeta, cuotas_nuevas, saldo_vencido, creditos, dividendo, pagos_fijos, deudas_manuales,
+  por_pagar, ingreso_referencia y margen (= ingreso_referencia − total).
+
+### Plan de deudas
+
+- `compra_en_cuotas` (una fila por compra en cuotas de tarjeta, agrupando sus filas por banco, producto, comercio_clave,
+  monto de la compra, cuotas_total e instancia con fechas separadas por ≤ 3 días): comercio_clave, comercio, categoria,
+  monto_compra, fecha_desde, fecha_hasta, movimiento_id, estado, ultima_imputacion, cuota, cuota_actual y cuotas_total (de
+  la última fila), declarada, cuotas_restantes (no facturadas: total − actual, + 1 si la última fila no está facturada),
+  saldo (= restantes × cuota; en una declarada, la proporción del total), instancia (1, 2, … para compras iguales del
+  mismo día) y movimientos (`text[]`, ids de todas sus filas).
+- `plan_deuda_estado` (ítem del plan): posicion (1..n según orden), orden, origen, nombre, referencia (banco,
+  producto_tipo, producto_nombre, comercio_clave, monto_compra, fecha, deuda_manual_id), saldo_inicial, saldo (producto:
+  `saldo_deuda_clp`; compra: `compra_en_cuotas.saldo`; manual: `deuda_manual.saldo`; nulo si la deuda ya no aparece),
+  pagado (saldo inicial − saldo, ≥ 0), avance_porcentaje (0–100), cuota_mensual (tarjeta: pago mínimo; crédito CLP: valor
+  cuota; compra: cuota; manual: cuota fija o mínima), cuotas_restantes, tasa_mensual, estado (`meta` = primera del orden
+  con saldo > 0, `en_cola`, `saldada`, `no_encontrada`), agregado, cuotas_total e instancia (de la compra en origen
+  `compra`, nulos en los demás; con banco, producto_nombre, comercio_clave, monto_compra y fecha ±3 días forman la
+  identidad con que `agregar_deuda_plan` rechaza duplicados).
+- `plan_deuda_resumen` (una fila, la del titular del hogar): meta_id, meta_nombre, meta_origen, meta_saldo, meta_saldo_inicial, meta_pagado,
+  meta_avance_porcentaje, meta_cuota_mensual, deudas, deudas_saldadas, saldo_plan, saldo_inicial_plan,
+  avance_plan_porcentaje, ingreso_referencia, pagos_ciclo (Σ `pagos_ciclo.comprometido` del ciclo en curso), topes_mes
+  (topes llevados a mes: día × 365/12, semana × 52/12, mes, año / 12), sobrante (= ingreso_referencia − pagos_ciclo −
+  topes_mes, puede ser negativo), sobrante_sugerido (≥ 0), abono_sugerido (mínimo entre sobrante sugerido y saldo de la
+  meta), colchon_objetivo, colchon_actual, colchon_falta y colchon_porcentaje.
+
+### Avisos
+
+- `aviso` (usuario, aviso): tipo, prioridad (1 alta a 3), clave (estable, para descartar en la app), nombre, monto, cantidad
+  y fecha. Tipos: `pago_con_linea` (`caja_resumen.financiado_con_linea` del ciclo en curso; monto financiado),
+  `pago_minimo` (tarjeta facturada con estado `minimo` en `pagos_ciclo`; monto que queda sin pagar; fecha de vencimiento),
+  `tope_excedido` (monto = exceso; fecha = fin del período), `cuotas_por_declarar` (cantidad y monto total; la clave
+  incluye el id de la compra pendiente más reciente, así que cambia cuando llega una nueva) y
+  `sin_categoria` (mes calendario en curso; cantidad y monto).
+
+### Funciones (RPC, `security invoker`, ejecutables por `authenticated`)
+
+| Función | Efecto |
+|---|---|
+| `categorizar_movimiento(p_movimiento_id text, p_categoria categoria default null) returns void` | Corrige un movimiento propio; nulo borra la corrección. Una categoría de ingreso solo para abonos; un abono solo como ingreso, traspaso, pago o `sin_categoria` (salvo que el banco ya lo tratara como gasto). Limpia huérfanas del mismo movimiento |
+| `categorizar_comercio(p_comercio_clave text, p_categoria categoria default null) returns integer` | Crea, cambia o borra (nulo) la regla; devuelve cuántos movimientos quedan categorizados por ella. La clave se usa tal cual (tomarla de `movimiento_categorizado.comercio_clave`) |
+| `declarar_cuotas(p_movimiento_id text, p_cuotas int default null) returns void` | Declara 1 a 60 cuotas en un cargo elegible; nulo borra la declaración |
+| `agregar_deuda_plan(p_origen text, p_referencia text, p_nombre text default null) returns uuid` | Agrega al final del plan. Referencia: `producto` → `'banco:tipo:nombre'`; `compra` → cualquier id de `compra_en_cuotas.movimientos`; `manual` → `deuda_manual_id`. Rechaza duplicados |
+| `ordenar_plan_deuda(p_ids uuid[]) returns void` | Deja los ítems en el orden dado (los no listados van después, en su orden previo) |
+
+### Resumen: bloques y fuentes
+
+| Bloque | Fuente |
+|---|---|
+| Hoy puedes gastar | `tope_gasto_hoy` (restante_hoy de referencia_diaria) |
+| Presupuestos | `estado_tope_gasto` (incluye la fila fija "Sin categoría") |
+| Plan de deudas | `plan_deuda_resumen` (meta, sobrante, colchón); "este mes pagas": `pagos_ciclo` con `en_curso` y origen `tarjeta` (monto, estado, por_pagar, fecha) |
+| Próximo ciclo comprometido | `comprometido_proximo_resumen` (total); desglose plegable en `comprometido_proximo` |
+| Avisos | `aviso` ordenado por prioridad |
 
 ## Criterios de flujo
 - Dividendo hipotecario: `gasto`, categoría `vivienda_servicios` (es costo de vivienda del mes).
@@ -234,6 +367,9 @@ de los últimos 3 meses anteriores con `resumen_mensual.ingresos > 0`.
 | solicitud_actualizacion | solicitud_id (una activa por usuario) |
 | uso_credito | usuario_id, ciclo |
 | tope_credito | usuario_id, tipo |
+| categoria_movimiento / cuota_declarada | usuario_id, movimiento_id |
+| categoria_comercio | usuario_id, comercio_clave |
+| tope_gasto / plan_deuda | su uuid propio (plan: únicos parciales por producto, compra y deuda manual) |
 | hogar / miembro_hogar / invitacion_hogar | hogar_id / usuario_id / hogar_id, email |
 
 Supabase valida categorías y valores de `tipo_flujo`, `producto_tipo`, `estado`, `tipo` y `moneda` con checks: un valor fuera

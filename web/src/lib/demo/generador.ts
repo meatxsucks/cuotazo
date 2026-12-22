@@ -10,6 +10,7 @@ import type {
 	DeudaManual,
 	PagoFijo,
 	Sobre,
+	TopeGasto,
 	DeudaProducto,
 	GastoDiario,
 	Movimiento,
@@ -23,6 +24,8 @@ import type {
 	Usuario
 } from '$lib/datos/tipos';
 import { cicloDe } from '$lib/caja';
+import type { Correcciones } from './categorizacion';
+import type { PlanDemo } from './plan';
 import {
 	conDia,
 	diaSemana,
@@ -58,6 +61,9 @@ export interface DatosDemo {
 	compartidos: ProductoCompartido[];
 	actualizacion: Actualizacion | null;
 	topesCredito: TopeCredito[];
+	correcciones: Correcciones;
+	topesGasto: TopeGasto[];
+	planDeuda: PlanDemo[];
 }
 
 const USUARIO_ID = '00000000-0000-4000-8000-000000000001';
@@ -244,6 +250,11 @@ export function generarDatosDemo(hoy = hoyChile()): DatosDemo {
 		// Hace dos meses el sueldo llegó a una cuenta no conectada
 		if (f === ultimoDiaHabil(mes) && mes !== sumarMeses(mesHoy, -2)) mov(f, CC, 'REMUNERACION EMPRESA ANDES SPA', null, 'ingresos_sueldo', 'ingreso', 2_450_000);
 		if (d === 12 && mes === sumarMeses(mesHoy, -2)) mov(f, CC, 'TRANSF. RECIBIDA VENTA MARKETPLACE', null, 'ingresos_otros', 'ingreso', 85_000);
+		// Compras que el banco deja sin categoría; el kiosco llega categorizado en los meses anteriores al actual, lo que alimenta la sugerencia
+		if (d % 9 === 4) mov(f, CC, 'COMPRA COMERCIO DEMO NORTE', 'Comercio Demo Norte', 'sin_categoria', 'gasto', -(8_400 + (d % 5) * 1_250));
+		if (d % 11 === 7) mov(f, VISA, 'MERPAGO*KIOSCO DEMO', 'Kiosco Demo', mes === mesHoy ? 'sin_categoria' : 'supermercado', 'gasto', -(3_900 + (d % 4) * 700));
+		// Compra en cuotas comercio aún no facturada: llega sin número de cuotas
+		if (f === (Number(hoy.slice(8)) > 2 ? sumarDias(hoy, -2) : hoy)) mov(f, MASTERCARD, 'TIENDA HOGAR DEMO CUOTA COMERCIO', 'Tienda Hogar Demo', 'hogar', 'gasto', -360_000);
 		if (d === 16 && (Number(mes.slice(5, 7)) % 2 === 0)) mov(f, CUENTA_VISTA, 'CONSULTA MEDICA CLINICA', 'Clínica Santa María', 'salud', 'gasto', -45_000);
 
 		// Variables
@@ -439,7 +450,15 @@ export function generarDatosDemo(hoy = hoyChile()): DatosDemo {
 		cuotas,
 		saldos,
 		presupuestos,
-		perfil: { ingreso_mensual_neto: 2_450_000, dia_pago: null, meta_ahorro_mensual: 0, tope_carga_cuotas_pct: 30, actualizado: actualizado },
+		perfil: {
+			ingreso_mensual_neto: 2_450_000,
+			dia_pago: null,
+			meta_ahorro_mensual: 0,
+			tope_carga_cuotas_pct: 30,
+			actualizado: actualizado,
+			colchon_objetivo: 1_500_000,
+			colchon_actual: 420_000
+		},
 		pagosFijos,
 		deudasManuales: deudasManualesDemo(hoy),
 		sobres: sobresDemo(),
@@ -456,7 +475,10 @@ export function generarDatosDemo(hoy = hoyChile()): DatosDemo {
 		},
 		compartidos: [CC, CUENTA_VISTA, VISA].map((p) => ({ banco: p.banco, producto_nombre: p.producto_nombre })),
 		actualizacion: null,
-		topesCredito: [{ tipo: 'tarjetas', inicial: 600_000, meta: 350_000, bajada_pct: 10, desde_ciclo: cicloDe(hoy).ciclo }]
+		topesCredito: [{ tipo: 'tarjetas', inicial: 600_000, meta: 350_000, bajada_pct: 10, desde_ciclo: cicloDe(hoy).ciclo }],
+		correcciones: { movimientos: {}, comercios: {}, cuotas: {} },
+		topesGasto: topesGastoDemo(),
+		planDeuda: planDeudaDemo(deudas, movimientos, actualizado)
 	};
 }
 
@@ -577,4 +599,45 @@ function presupuestosDemo(hoy: string, gastoDiario: GastoDiario[], movimientos: 
 		{ ...base, presupuesto_id: id(8), tipo: 'categoria', categoria: 'transporte', monto_limite: limite(gasto('transporte'), holgado), alerta_pronostico: false },
 		{ ...base, presupuesto_id: id(9), tipo: 'categoria', categoria: 'entretenimiento_suscripciones', monto_limite: limite(gasto('entretenimiento_suscripciones'), holgado), umbrales: [50, 80, 100] }
 	];
+}
+
+function topesGastoDemo(): TopeGasto[] {
+	const base = { activo: true };
+	return [
+		{ ...base, tope_id: idDemo(4, 1), nombre: 'Súper', periodo: 'semana', monto: 110_000, categorias: ['supermercado'], orden: 1 },
+		{ ...base, tope_id: idDemo(4, 2), nombre: 'Salidas y delivery', periodo: 'semana', monto: 40_000, categorias: ['restaurantes_delivery'], orden: 2 },
+		{ ...base, tope_id: idDemo(4, 3), nombre: 'Bencina', periodo: 'mes', monto: 220_000, categorias: ['combustible_auto'], orden: 3 },
+		{ ...base, tope_id: idDemo(4, 4), nombre: 'Transporte', periodo: 'mes', monto: 230_000, categorias: ['transporte'], orden: 4 },
+		{ ...base, tope_id: idDemo(4, 5), nombre: 'Ropa', periodo: 'anio', monto: 600_000, categorias: ['vestuario'], orden: 5 },
+		{ ...base, tope_id: idDemo(4, 6), nombre: 'Mascotas', periodo: 'mes', monto: 30_000, categorias: ['mascotas'], orden: 6, activo: false }
+	];
+}
+
+// Plan con la tarjeta más cara primero; el saldo inicial queda sobre el actual para mostrar avance
+function planDeudaDemo(deudas: DeudaProducto[], movimientos: Movimiento[], agregado: string): PlanDemo[] {
+	const base = { nombre: null, banco: null, producto_tipo: null, producto_nombre: null, comercio_clave: null, monto_compra: null, cuotas_total: null, instancia: null, fecha: null, deuda_manual_id: null, agregado };
+	const mc = deudas.find((d) => d.tipo === 'tarjeta' && d.banco === MASTERCARD.banco);
+	const plan: PlanDemo[] = [
+		{ ...base, plan_deuda_id: idDemo(3, 1), orden: 1, origen: 'manual', deuda_manual_id: idDemo(8, 4), saldo_inicial: 520_000 },
+		{ ...base, plan_deuda_id: idDemo(3, 2), orden: 2, origen: 'manual', deuda_manual_id: idDemo(8, 1), saldo_inicial: 1_720_000 }
+	];
+	if (mc)
+		plan.push({ ...base, plan_deuda_id: idDemo(3, 3), orden: 3, origen: 'producto', banco: mc.banco, producto_tipo: 'tarjeta', producto_nombre: mc.nombre, saldo_inicial: Math.round(((mc.saldo_deuda_clp ?? 0) * 1.08) / 1000) * 1000 });
+	const apple = movimientos.find((m) => m.comercio === 'Apple Store' && m.cuotas_total === 12);
+	if (apple)
+		plan.push({
+			...base,
+			plan_deuda_id: idDemo(3, 4),
+			orden: 4,
+			origen: 'compra',
+			banco: apple.banco,
+			producto_nombre: apple.producto_nombre,
+			comercio_clave: 'APPLE STORE',
+			monto_compra: apple.monto_total_compra,
+			cuotas_total: apple.cuotas_total,
+			instancia: 1,
+			fecha: apple.fecha,
+			saldo_inicial: apple.monto_total_compra ?? 0
+		});
+	return plan;
 }

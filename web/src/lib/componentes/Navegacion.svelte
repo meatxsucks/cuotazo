@@ -2,15 +2,22 @@
 	import { page } from '$app/state';
 	import Icono from './Icono.svelte';
 
-	let { modoDemo, email, nombre }: { modoDemo: boolean; email: string | null; nombre: string | null } = $props();
+	let {
+		modoDemo,
+		email,
+		nombre,
+		pendientes = 0
+	}: { modoDemo: boolean; email: string | null; nombre: string | null; /** gastos sin categoría y cuotas por declarar */ pendientes?: number } = $props();
 
 	const ITEMS = [
 		{ href: '/', texto: 'Resumen', corto: 'Resumen', icono: 'resumen' },
 		{ href: '/mes', texto: 'Mes', corto: 'Mes', icono: 'plan' },
 		{ href: '/deudas', texto: 'Deudas', corto: 'Deudas', icono: 'deudas' },
 		{ href: '/carro', texto: 'Carro', corto: 'Carro', icono: 'sobre' },
+		{ href: '/ajustes', texto: 'Topes y plan', corto: 'Topes', icono: 'tendencia' },
 		{ href: '/contabilidad', texto: 'Contabilidad', corto: 'Contabilidad', icono: 'banco' },
 		{ href: '/movimientos', texto: 'Movimientos', corto: 'Movimientos', icono: 'movimientos' },
+		{ href: '/categorizar', texto: 'Categorizar', corto: 'Categorizar', icono: 'editar' },
 		{ href: '/pagos-fijos', texto: 'Pagos fijos', corto: 'Fijos', icono: 'fijos' },
 		{ href: '/anotar', texto: 'Sobres', corto: 'Sobres', icono: 'presupuestos' },
 		{ href: '/diario', texto: 'Diario', corto: 'Diario', icono: 'diario' },
@@ -30,6 +37,12 @@
 	});
 </script>
 
+{#snippet contador(href: string)}
+	{#if href === '/categorizar' && pendientes > 0}
+		<span class="contador num" aria-label="{pendientes} pendientes">{pendientes > 99 ? '99+' : pendientes}</span>
+	{/if}
+{/snippet}
+
 <aside class="lateral" aria-label="Navegación principal">
 	<a class="marca" href="/">
 		<span class="logo" aria-hidden="true"><Icono nombre="tendencia" tam={18} grosor={2.4} /></span>
@@ -40,6 +53,7 @@
 			<a href={item.href} class:activo={activo(item.href)} class:destacado={item.href === '/carro'} aria-current={activo(item.href) ? 'page' : undefined}>
 				<Icono nombre={item.icono} tam={19} />
 				<span>{item.texto}</span>
+				{@render contador(item.href)}
 			</a>
 		{/each}
 	</nav>
@@ -86,6 +100,7 @@
 	>
 		<Icono nombre="mas" tam={22} grosor={2.6} />
 		<span>Más</span>
+		{#if pendientes > 0 && !menuAbierto}<span class="punto-pendiente" aria-label="{pendientes} por categorizar"></span>{/if}
 	</button>
 </nav>
 
@@ -96,6 +111,7 @@
 			<a role="menuitem" href={item.href} class:activo={activo(item.href)}>
 				<Icono nombre={item.icono} tam={20} />
 				<span>{item.texto}</span>
+				{@render contador(item.href)}
 			</a>
 		{/each}
 		{#if modoDemo}
@@ -213,6 +229,29 @@
 		width: 100%;
 		text-align: left;
 		cursor: pointer;
+	}
+
+	.contador {
+		margin-left: auto;
+		min-width: 22px;
+		padding: 0 7px;
+		border-radius: 999px;
+		background: var(--aviso-suave);
+		color: var(--aviso);
+		font-size: 0.72rem;
+		font-weight: 700;
+		line-height: 20px;
+		text-align: center;
+	}
+
+	.punto-pendiente {
+		position: absolute;
+		top: 8px;
+		right: calc(50% - 16px);
+		width: 8px;
+		height: 8px;
+		border-radius: 50%;
+		background: var(--aviso);
 	}
 
 	.hoja a.activo {

@@ -1,7 +1,9 @@
 import { fail } from '@sveltejs/kit';
-import { cicloDe } from '$lib/caja';
+import { porCategoria } from '$lib/agregados';
+import { cicloDe, compromisosHastaSueldo, proximoSueldo } from '$lib/caja';
 import { ErrorNoDisponible } from '$lib/datos';
-import { hoyChile, sumarDias } from '$lib/fechas';
+import type { CajaCiclo, FuenteDatos } from '$lib/datos/tipos';
+import { finDeMes, hoyChile, mesDeParametro, sumarDias, sumarMeses } from '$lib/fechas';
 import { entero } from '$lib/formularios';
 import { balanceMes, planCiclo, sobresDelMes } from '$lib/mes';
 import type { Actions, PageServerLoad } from './$types';
@@ -16,7 +18,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 	const actual = cicloDe(hoy);
 	const pagos = pagosCiclo.filter((p) => p.en_curso === enCurso);
 	const ciclo = pagos[0] ? { ciclo: pagos[0].ciclo, inicio: pagos[0].ciclo_inicio, fin: pagos[0].ciclo_fin } : enCurso ? actual : cicloDe(sumarDias(actual.fin, 1));
-	const caja = enCurso ? await d.cajaCiclo(ciclo.ciclo) : null;
+	const caja = enCurso ? await d.cajaCiclo(sumarMeses(actual.ciclo, -5)) : null;
 	const sueldo = caja?.filter((c) => c.ciclo === ciclo.ciclo && c.grupo === 'sueldo').reduce((t, c) => t + c.entradas, 0) ?? 0;
 	const ingreso = sueldo || (perfil?.ingreso_mensual_neto ?? 0);
 	const saldoHoy = saldos.reduce((t, s) => t + s.saldo_disponible, 0);
@@ -33,9 +35,47 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 		ingresoReal: sueldo > 0,
 		saldoHoy,
 		balance: balanceMes(pagos, delMes, ingreso, enCurso ? saldoHoy : null),
-		plan: enCurso ? planCiclo(pagos, delMes, saldoHoy) : []
+		plan: enCurso ? planCiclo(pagos, delMes, saldoHoy) : [],
+		extra: enCurso ? await detalleDelMes(locals.datos, url, hoy, caja) : null
 	};
 };
+
+// Saldos, lo que vence antes del sueldo, caja por ciclo y consumo del mes calendario
+async function detalleDelMes(d: FuenteDatos, url: URL, hoy: string, cajaCiclo: CajaCiclo[] | null) {
+	const mes = mesDeParametro(url.searchParams.get('mes'));
+	const cicloHoy = cicloDe(hoy).ciclo;
+	const [saldos, publicaciones, cajaResumen, loQueViene, pagosFijos, manuales, deudas, perfil, resumen, gasto] = await Promise.all([
+		d.saldos(),
+		d.publicaciones(),
+		d.cajaResumen(),
+		d.loQueViene(),
+		d.pagosFijos(),
+		d.deudasManuales(),
+		d.deudas(),
+		d.perfil(),
+		d.resumenMensual(sumarMeses(mes, -1), mes),
+		d.gastoDiario(mes, finDeMes(mes))
+	]);
+	const cicloActual = cajaResumen?.find((c) => c.ciclo === cicloHoy);
+	const sueldo = cicloActual?.proximo_sueldo ?? proximoSueldo(hoy, perfil?.dia_pago);
+	const hasta = cicloActual?.ciclo_fin ?? sumarDias(sueldo, -1);
+	const pedido = url.searchParams.get('caja');
+	return {
+		mes,
+		saldos,
+		saldosAl: publicaciones.find((p) => p.tabla === 'saldo_cuenta')?.publicado_en ?? saldos.find((s) => s.actualizado)?.actualizado ?? null,
+		sueldo,
+		compromisos: loQueViene ?? compromisosHastaSueldo({ hoy, hasta, deudas, pagosFijos: pagosFijos ?? [], deudasManuales: manuales ?? [] }),
+		faltanTablas: pagosFijos === null || manuales === null,
+		cajaResumen,
+		cajaCiclo,
+		cicloHoy,
+		cicloVer: pedido && /^\d{4}-\d{2}$/.test(pedido) ? `${pedido}-01` : cicloHoy,
+		actual: resumen.find((r) => r.mes === mes) ?? null,
+		anterior: resumen.find((r) => r.mes === sumarMeses(mes, -1)) ?? null,
+		categorias: porCategoria(gasto)
+	};
+}
 
 const SIN_TABLA = 'Esta pantalla necesita una actualización de la base de datos que aún no está aplicada.';
 

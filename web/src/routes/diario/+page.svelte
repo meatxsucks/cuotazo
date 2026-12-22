@@ -11,6 +11,7 @@
 	import { clp, diaLargo, mesLargo, NOMBRES_FLUJO } from '$lib/formato';
 
 	let { data } = $props();
+	const puedeEditar = $derived(data.rol !== 'miembro');
 
 	let filtro = $state({ banco: '', producto: '', categoria: '', tipo_flujo: '', texto: '' });
 	// Por defecto, el último día con movimientos del mes
@@ -102,7 +103,7 @@
 		{#if lista.length}
 			<ul class="movs">
 				{#each lista as m (m.movimiento_id)}
-					<FilaMovimiento {m} conFecha={dia == null} />
+					<FilaMovimiento {m} conFecha={dia == null} editable={puedeEditar} />
 				{/each}
 			</ul>
 		{:else}

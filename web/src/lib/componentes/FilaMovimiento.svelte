@@ -1,9 +1,21 @@
 <script lang="ts">
-	import type { Movimiento } from '$lib/datos/tipos';
+	import type { Movimiento, MovimientoCategorizado } from '$lib/datos/tipos';
 	import { colorCategoria, nombreCategoria } from '$lib/categorias';
 	import { clp, fecha, NOMBRES_ESTADO, nombreBanco } from '$lib/formato';
+	import CambiarCategoria from './CambiarCategoria.svelte';
 
-	let { m, conFecha = false }: { m: Movimiento; conFecha?: boolean } = $props();
+	let {
+		m,
+		conFecha = false,
+		editable = false
+	}: {
+		m: Movimiento | MovimientoCategorizado;
+		conFecha?: boolean;
+		/** muestra la categoría con su origen y permite cambiarla */
+		editable?: boolean;
+	} = $props();
+
+	const categorizado = $derived('origen_categoria' in m ? m : null);
 
 	const entrada = $derived(m.monto > 0);
 	const neutro = $derived(m.tipo_flujo === 'transferencia_interna' || m.tipo_flujo === 'pago_deuda');
@@ -17,9 +29,13 @@
 		<p class="titulo">{m.comercio ?? m.glosa}</p>
 		<p class="meta">
 			{#if conFecha}<span class="num">{fecha(m.fecha_imputacion)}</span> ·{/if}
-			{nombreCategoria(m.categoria)} · {m.producto_nombre}
+			{#if !categorizado}{nombreCategoria(m.categoria)} ·{/if}
+			{m.producto_nombre}
 			<span class="banco">{nombreBanco(m.banco)}</span>
 		</p>
+		{#if categorizado}
+			<div class="categoria"><CambiarCategoria m={categorizado} {editable} /></div>
+		{/if}
 		{#if m.cuotas_total || m.fecha !== m.fecha_imputacion || m.estado === 'no_facturado' || m.estado === 'pendiente'}
 			<p class="insignias">
 				{#if m.cuotas_total}<span class="insignia acento num">Cuota {m.cuota_actual}/{m.cuotas_total}</span>{/if}
@@ -84,6 +100,10 @@
 
 	.banco::before {
 		content: '· ';
+	}
+
+	.categoria {
+		margin-top: 4px;
 	}
 
 	.insignias {

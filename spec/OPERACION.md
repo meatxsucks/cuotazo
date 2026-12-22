@@ -6,7 +6,7 @@ Cómo se corre Cuotazo de punta a punta. Todo lo de AWS apunta a floci (`http://
 ## Actualización automática y a pedido
 
 `scripts/instalar_actualizacion.sh` instala el agente `cl.cuotazo.actualizacion` de `launchd`: cada minuto atiende el botón
-**Actualizar** de la app y una vez al día (desde las 7:00) corre solo. Log en `~/.fpc/logs/actualizacion.log`;
+**Actualizar** de la app y corre solo desde las 7:00, 13:00 y 20:00. Log en `~/.fpc/logs/actualizacion.log`;
 `--quitar` lo desinstala. Detalle en [[ADR-011_Actualizacion_Y_Contabilidad]].
 
 ## Actualizar los datos a mano

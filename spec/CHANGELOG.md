@@ -3,6 +3,77 @@
 Versión pública: sin montos, comercios, números de producto ni identificadores de cuentas en la nube. El detalle
 personal de cada entrada vive en `spec/privado/` (ignorado por git).
 
+## 2026-12-22
+
+- Migraciones `0014_categorizacion_y_cuotas`, `0015_topes_de_gasto`, `0016_comprometido_proximo` y `0017_plan_deudas`
+  ([[ADR-013_Categorizacion_Topes_Y_Plan_De_Deudas]]): categorización propia por movimiento y por comercio que sobrevive a
+  cada publicación, cuotas declaradas para compras en cuotas aún no facturadas, topes de gasto por día, semana, mes o año
+  con fila fija de sin categoría, comprometido del próximo ciclo con desglose por tarjeta, plan de deudas ordenado con
+  meta, sobrante y colchón, y vista de avisos. La Lambda no cambia.
+- `credito_mes`: la carga del mes en curso toma las cuotas del mes del próximo pago (antes daba 0%); nueva columna
+  `mes_cuotas`. `pagos_ciclo` lee la estimación de tarjetas desde `estimacion_tarjeta`, con las mismas cifras.
+- Probadas en una base local desechable (Postgres 16) con las 13 migraciones previas y una copia de los datos de Neon: las
+  16 vistas previas coinciden fila a fila con las de Neon salvo la carga de cuotas del mes en curso; RLS probada con
+  titular, miembro del hogar, un usuario ajeno y `anon`. Pendientes de aplicar en Neon.
+- Revisión de `0014`–`0017` antes de aplicarlas: la lectura del hogar de correcciones, declaraciones, reglas por comercio
+  e ítems del plan sigue la visibilidad del dato (`producto_visible` o `agregado_visible`; correcciones y declaraciones
+  guardan banco y producto); las correcciones y declaraciones huérfanas se recuperan a ±3 días en el candidato más
+  cercano, sin aplicarse dos veces; `credito_mes` busca por producto el próximo mes con cuotas; cada tope suma su propio
+  período (una semana que cruza el año ya no pierde sus días de diciembre); `estimacion_tarjeta` descuenta de las cuotas
+  declaradas lo que el banco ya proyecte (hoy nada); `categorizar_movimiento` no deja un abono como gasto y la detección
+  de pagos usa la categoría del banco; la clave del aviso `cuotas_por_declarar` cambia con cada compra nueva;
+  `estado_tope_gasto`, `tope_gasto_hoy` y `plan_deuda_resumen` devuelven solo la fila del titular del hogar;
+  `compra_en_cuotas` separa compras iguales (`instancia`, `movimientos`), `plan_deuda` guarda `cuotas_total` e
+  `instancia` y `plan_deuda_estado` los expone al final; `comercio_clave` no depende del `LC_CTYPE` (mismo resultado en
+  Neon, local y bodega) y queda como columna generada de `movimiento`. Rendimiento: índice `(usuario_id, fecha_imputacion)`, `ciclo_actual()` con una fila estimada y
+  sin CTE materializados en `estimacion_tarjeta` ni `pagos_ciclo`; ninguna vista supera el umbral de JIT de Neon y todas
+  responden en menos de 100 ms con la copia local. Vuelto a probar todo en una base desechable con la copia de datos.
+- `aplicar_migraciones_neon.sh`: `--desde`/`--hasta` aplica solo ese rango en una transacción; la URL sale de
+  `NEON_DB_URL`, de `~/.fpc/secretos/NEON_DB_URL` o del Llavero y llega a psql por variables de entorno, no como argumento.
+- `trabajador_actualizacion.py`: la corrida programada pasa de una vez al día a tres franjas, desde las 7:00, 13:00 y
+  20:00, cada una con un desfase de menos de 15 minutos que sale de la fecha y la hora (estable entre revisiones, distinto
+  entre días). Un equipo que despierta tarde corre solo la franja vigente y una franja fallida se reintenta cada 30
+  minutos. `scripts/test_franjas.py` prueba las franjas y el desfase sin red ni base; `instalar_actualizacion.sh`,
+  [[OPERACION]] y [[ADR-011_Actualizacion_Y_Contabilidad]] actualizados.
+- Contrato de presentación actualizado con tablas, vistas, funciones y fuentes de cada bloque del Resumen.
+- Web, capa de datos: `movimientos` y `gastoDiario` leen `movimiento_categorizado` y `gasto_diario_categorizado` (si la
+  vista falta, vuelven a `movimiento` y `gasto_diario`). Métodos nuevos en `FuenteDatos` para topes (`tope_gasto`,
+  `estado_tope_gasto`, `tope_gasto_hoy`), comprometido del próximo ciclo, plan de deudas (`plan_deuda_estado`,
+  `plan_deuda_resumen`, `agregar_deuda_plan`, `ordenar_plan_deuda`), avisos, sugerencias y pendientes de categorización,
+  compras en cuotas, colchón y las RPC `categorizar_movimiento`, `categorizar_comercio` y `declarar_cuotas`. En un hogar
+  las vistas por usuario se filtran por el titular. El modo demo replica las vistas en `src/lib/demo/categorizacion.ts` y
+  `src/lib/demo/plan.ts` con datos sintéticos (gastos sin categoría, una compra en cuotas por declarar, topes y plan).
+- Web, Resumen: en orden, "Hoy puedes gastar" con semáforo y ritmo del mes contra el plan, topes de gasto (solo los
+  excedidos, sobre ritmo o sobre 80%, más "ver todos" y la fila fija de sin categoría que enlaza a `/categorizar`), plan
+  de deudas (meta, abono sugerido, tarjetas que se pagan este ciclo y colchón), próximo ciclo comprometido con desglose
+  plegable y avisos accionables que se pueden descartar (se recuerdan en el navegador). Sale la proyección al cierre.
+- Web: la caja del ciclo (parámetro `?caja=aaaa-mm`), plata disponible, lo que viene y el consumo del mes con top de
+  categorías pasan a `/mes` (pestaña "Este mes"); compras a crédito, carga de cuotas, topes de crédito y el plan de deudas
+  pasan a `/deudas`, cuyas tarjetas muestran el estado del pago con `estadoTarjeta`. Nueva pantalla `/ajustes` ("Topes y
+  plan") para crear, editar, pausar y ordenar topes, ordenar el plan de deudas y fijar el colchón; las deudas manuales
+  siguen en `/deudas/anotadas`. La lista para sumar al plan oculta solo la compra en cuotas que ya está, con la identidad
+  de `agregar_deuda_plan` (tarjeta, comercio, monto, cuotas, instancia y fecha a ±3 días; `src/lib/deudas/plan.ts`, con
+  pruebas), y el modo demo replica `instancia`, `movimientos` y el cruce de `plan_deuda_estado`.
+- Web, `/categorizar` ([[ADR-013_Categorizacion_Topes_Y_Plan_De_Deudas]]): pestaña "Sin categoría" con los gastos sin
+  categoría del mes (selector de mes y atajos a meses anteriores con pendientes), ordenados por comercio; la sugerencia se
+  acepta en un toque y otra categoría se elige en dos (la lista guarda al cambiar). "Aplicar a todos los de este comercio"
+  crea una regla (`categorizarComercio`, viene marcada cuando el comercio tiene 2 o más pendientes) e informa cuántos
+  movimientos quedaron con ella; si no, corrige solo ese movimiento. Cada cambio deja un aviso con "Deshacer", que repone
+  el estado anterior (corrección o regla previa, o ninguna). Pestaña "Cuotas" (`?ver=cuotas`): compras "en cuotas" sin
+  número de cuotas con botones Al contado, 3, 6 y 12 y una lista de 2 a 60 que muestran la cuota mensual (total / N), más
+  las ya declaradas con opción de quitar. Pestaña "Reglas": cambiar o borrar reglas por comercio.
+- Web: `/movimientos`, `/diario` y `/categorias` muestran la categoría con su origen (del banco, corregida o regla del
+  comercio) y permiten cambiarla con el mismo editor (`CambiarCategoria`, `EditorCategoria`), con la opción de todo el
+  comercio y "Quitar corrección". Un miembro del hogar solo ve la categoría. Menú con "Categorizar" y contador de gastos sin
+  categoría del mes más cuotas por declarar. `FiltroMovimientos` admite `cuotas_por_declarar`. Lógica pura en
+  `src/lib/categorizar.ts` con pruebas; `caja.test.ts` usa montos redondos sintéticos.
+- `03_reglas.sql`: patrones genéricos nuevos para streaming, hosting y dominios, pañaleras, emporios, restaurantes y bares
+  con palabra completa (`\mBAR\M`, `\mCAFE\M`, bistró, parrilla, waffles, buffet, pollos), cadenas de comida, vestuario
+  deportivo y uniformes, jardinería y viveros, mascotas (`PETS?\M`), matrícula y bencina. Solo pasan movimientos de
+  `sin_categoria` a una categoría; ningún movimiento ya categorizado cambió. Cuadraturas OK.
+- Reglas por usuario (privadas): reclasifican como `pago_credito` / `pago_deuda`, fuera del gasto, un pago que la regla
+  global trata como impuesto, y asignan categoría a algunos comercios propios.
+
 ## 2026-11-08
 
 - MCP server de Cuotazo habilitado para escritura (ADR-012): tools `anotar_gasto`, `crear_sobre`, `registrar_ingreso`, `registrar_pago` y `deshacer`. Lectura y escritura usan tokens separados; el rol de escritura solo ejecuta funciones `finanzas.agente_*` correspondientes.

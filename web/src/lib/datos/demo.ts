@@ -1,14 +1,19 @@
 import { cicloDe, compromisosHastaSueldo, proximoSueldo, unirDeudas } from '$lib/caja';
+import { esLaCompra } from '$lib/deudas/plan';
 import { estadoSobres } from '$lib/deudas/presupuesto';
 import { frecuentes, pagosCicloDemo, totalCompra } from '$lib/mes';
 import * as calculo from '$lib/demo/calculos';
+import * as cat from '$lib/demo/categorizacion';
+import * as plan from '$lib/demo/plan';
 import { generarDatosDemo, type DatosDemo } from '$lib/demo/generador';
 import { hoyChile, sumarDias } from '$lib/fechas';
 import { cumpleFiltro } from './filtro';
 import { ErrorDuplicado } from './index';
-import type { FuenteDatos, Producto } from './tipos';
+import type { FuenteDatos, GastoDiario, MovimientoCategorizado, Producto } from './tipos';
 
 let cache: { dia: string; datos: DatosDemo } | null = null;
+let categorizado: { datos: DatosDemo; version: number; movimientos: MovimientoCategorizado[]; gastoDiario: GastoDiario[] } | null = null;
+let version = 0;
 
 // Regenera una vez al día; presupuestos y perfil editados viven en memoria del servidor
 function datos(): DatosDemo {
@@ -17,7 +22,48 @@ function datos(): DatosDemo {
 	return cache.datos;
 }
 
+// Los datos con las correcciones aplicadas, como las vistas movimiento_categorizado y gasto_diario_categorizado
+function vista(): Omit<DatosDemo, 'movimientos'> & { movimientos: MovimientoCategorizado[] } {
+	const d = datos();
+	if (!categorizado || categorizado.datos !== d || categorizado.version !== version) {
+		const movimientos = cat.categorizar(d.movimientos, d.correcciones);
+		categorizado = { datos: d, version, movimientos, gastoDiario: cat.gastoDiario(movimientos) };
+	}
+	return { ...d, movimientos: categorizado.movimientos, gastoDiario: categorizado.gastoDiario };
+}
+
 const copia = <T>(x: T): T => structuredClone(x);
+
+function ingresoReferencia(d: DatosDemo, hoy: string): number | null {
+	return calculo.planAjuste(d, hoy).find((p) => p.en_curso)?.ingreso_referencia ?? null;
+}
+
+// pagos_ciclo con la tarjeta del próximo ciclo estimada como en estimacion_tarjeta
+function pagosCiclo() {
+	const v = vista();
+	const hoy = hoyChile();
+	const estimaciones = plan.estimacionTarjetas(v.deudas, v.movimientos, v.cuotas, hoy);
+	return pagosCicloDemo(hoy, v).map((p) => {
+		const e = p.origen === 'tarjeta' && p.estimado ? estimaciones.get(p.clave) : undefined;
+		return e ? { ...p, monto: e.estimado, por_pagar: e.estimado, por_pagar_minimo: e.estimado, comprometido: e.estimado } : p;
+	});
+}
+
+function planEstado() {
+	const v = vista();
+	return plan.planDeudaEstado(v.planDeuda, v.deudas, cat.comprasEnCuotas(v.movimientos), v.deudasManuales);
+}
+
+function pendiente() {
+	const v = vista();
+	return cat.categorizacionPendiente(v.movimientos, cat.categoriasSugeridas(v.movimientos, v.correcciones));
+}
+
+function existeMovimiento(id: string) {
+	const m = datos().movimientos.find((x) => x.movimiento_id === id);
+	if (!m) throw new Error('movimiento no encontrado');
+	return m;
+}
 
 export const fuenteDemo: FuenteDatos = {
 	async usuario() {
@@ -27,17 +73,17 @@ export const fuenteDemo: FuenteDatos = {
 		return copia(datos().resumen.filter((r) => r.mes >= desde && r.mes <= hasta));
 	},
 	async gastoDiario(desde, hasta) {
-		return copia(datos().gastoDiario.filter((g) => g.fecha >= desde && g.fecha <= hasta));
+		return copia(vista().gastoDiario.filter((g) => g.fecha >= desde && g.fecha <= hasta));
 	},
 	async movimientos(filtro) {
-		const todas = datos().movimientos.filter((m) => cumpleFiltro(m, filtro));
+		const todas = vista().movimientos.filter((m) => cumpleFiltro(m, filtro));
 		const inicio = filtro.desplazamiento ?? 0;
 		const filas = filtro.limite ? todas.slice(inicio, inicio + filtro.limite) : todas.slice(inicio);
 		return { filas: copia(filas), total: todas.length };
 	},
 	async productos() {
 		const vistos = new Map<string, Producto>();
-		for (const m of datos().movimientos) {
+		for (const m of vista().movimientos) {
 			vistos.set(`${m.banco}|${m.producto_nombre}`, { banco: m.banco, producto_tipo: m.producto_tipo, producto_nombre: m.producto_nombre });
 		}
 		return [...vistos.values()];
@@ -72,38 +118,39 @@ export const fuenteDemo: FuenteDatos = {
 		d.presupuestos = d.presupuestos.filter((p) => p.presupuesto_id !== presupuestoId);
 	},
 	async estadoPresupuestos(mes) {
-		return calculo.estadoPresupuestos(datos(), mes, hoyChile());
+		return calculo.estadoPresupuestos(vista(), mes, hoyChile());
 	},
 	async presupuestosSugeridos() {
-		return calculo.presupuestosSugeridos(datos(), hoyChile());
+		return calculo.presupuestosSugeridos(vista(), hoyChile());
 	},
 	async creditoMes(mes) {
-		return calculo.creditoMes(datos(), mes, hoyChile());
+		return calculo.creditoMes(vista(), mes, hoyChile());
 	},
 	async perfil() {
 		return copia(datos().perfil);
 	},
 	async guardarPerfil(p) {
-		datos().perfil = { ...copia(p), actualizado: new Date().toISOString() };
+		const d = datos();
+		d.perfil = { ...d.perfil, ...copia(p), actualizado: new Date().toISOString() };
 	},
 	async planAjuste() {
-		return calculo.planAjuste(datos(), hoyChile());
+		return calculo.planAjuste(vista(), hoyChile());
 	},
 	async planCategorias() {
-		return calculo.planCategorias(datos(), hoyChile());
+		return calculo.planCategorias(vista(), hoyChile());
 	},
 	async liberacionCuotas() {
-		return calculo.liberacionCuotas(datos(), hoyChile());
+		return calculo.liberacionCuotas(vista(), hoyChile());
 	},
 	async cajaResumen() {
-		const d = datos();
+		const d = vista();
 		const hoy = hoyChile();
 		const sueldo = proximoSueldo(hoy, d.perfil?.dia_pago);
 		const antes = compromisosDemo(d, hoy, sueldo).filter((c) => c.origen !== 'pago_fijo' && c.origen !== 'deuda_manual');
 		return calculo.cajaResumen(d, hoy, antes.reduce((s, c) => s + c.monto, 0), sueldo);
 	},
 	async cajaCiclo(desde) {
-		return calculo.cajaCiclo(datos(), desde, hoyChile());
+		return calculo.cajaCiclo(vista(), desde, hoyChile());
 	},
 	async loQueViene() {
 		const d = datos();
@@ -165,11 +212,11 @@ export const fuenteDemo: FuenteDatos = {
 		d.anotaciones = d.anotaciones.filter((a) => a.anotacion_id !== id);
 	},
 	async estadoSobres() {
-		const d = datos();
+		const d = vista();
 		return estadoSobres(d.sobres, d.anotaciones, d.movimientos, hoyChile(), d.pagosFijos);
 	},
 	async pagosCiclo() {
-		return pagosCicloDemo(hoyChile(), datos());
+		return pagosCiclo();
 	},
 	async marcarPago(ciclo, clave, pagado) {
 		const marcas = datos().marcas;
@@ -251,7 +298,7 @@ export const fuenteDemo: FuenteDatos = {
 	},
 	async resultadoMensual(desde) {
 		const filas = new Map<string, { mes: string; tipo_flujo: 'ingreso' | 'gasto' | 'interes_comision'; categoria: string; monto: number; cantidad: number }>();
-		for (const m of datos().movimientos) {
+		for (const m of vista().movimientos) {
 			if (!['ingreso', 'gasto', 'interes_comision'].includes(m.tipo_flujo) || m.fecha_imputacion < desde || m.fecha_imputacion > hoyChile()) continue;
 			const mes = m.fecha_imputacion.slice(0, 8) + '01';
 			const clave = `${mes}|${m.tipo_flujo}|${m.categoria}`;
@@ -275,7 +322,7 @@ export const fuenteDemo: FuenteDatos = {
 		});
 	},
 	async usoCredito() {
-		const d = datos();
+		const d = vista();
 		const porCiclo = new Map<string, { ciclo: string; ciclo_inicio: string; ciclo_fin: string; compras_tarjeta: number; n_compras: number; giros_linea: number; n_giros: number }>();
 		for (const m of d.movimientos) {
 			if (m.producto_tipo !== 'tarjeta' || m.tipo_flujo !== 'gasto' || (m.cuota_actual ?? 1) > 1) continue;
@@ -295,6 +342,150 @@ export const fuenteDemo: FuenteDatos = {
 	async guardarTopeCredito(t) {
 		const d = datos();
 		d.topesCredito = [...d.topesCredito.filter((x) => x.tipo !== t.tipo), copia(t)];
+	},
+	async categoriasSugeridas() {
+		const v = vista();
+		return cat.categoriasSugeridas(v.movimientos, v.correcciones);
+	},
+	async categorizacionPendiente() {
+		return pendiente();
+	},
+	async reglasComercio() {
+		return Object.entries(datos().correcciones.comercios).map(([comercio_clave, categoria]) => ({ comercio_clave, categoria }));
+	},
+	async categorizarMovimiento(id, categoria) {
+		const m = existeMovimiento(id);
+		if (categoria && ['ingresos_sueldo', 'ingresos_otros'].includes(categoria) && m.monto < 0) throw new Error('una categoría de ingreso solo aplica a abonos');
+		const c = datos().correcciones.movimientos;
+		if (categoria) c[id] = categoria;
+		else delete c[id];
+		version++;
+	},
+	async categorizarComercio(clave, categoria) {
+		const c = datos().correcciones.comercios;
+		if (categoria) c[clave] = categoria;
+		else delete c[clave];
+		version++;
+		return vista().movimientos.filter((m) => m.comercio_clave === clave && m.origen_categoria === 'comercio').length;
+	},
+	async declararCuotas(id, cuotas) {
+		existeMovimiento(id);
+		if (cuotas != null && (cuotas < 1 || cuotas > 60)) throw new Error('las cuotas van de 1 a 60');
+		const c = datos().correcciones.cuotas;
+		if (cuotas == null) delete c[id];
+		else c[id] = cuotas;
+		version++;
+	},
+	async comprasEnCuotas() {
+		return cat.comprasEnCuotas(vista().movimientos);
+	},
+	async topesGasto() {
+		return copia([...datos().topesGasto].sort((a, b) => a.orden - b.orden));
+	},
+	async guardarTopeGasto(t) {
+		guardarEn(datos().topesGasto, 'tope_id', t);
+	},
+	async borrarTopeGasto(id) {
+		const d = datos();
+		d.topesGasto = d.topesGasto.filter((t) => t.tope_id !== id);
+	},
+	async ordenarTopesGasto(ids) {
+		for (const t of datos().topesGasto) {
+			const i = ids.indexOf(t.tope_id);
+			if (i >= 0) t.orden = i + 1;
+		}
+	},
+	async estadoTopes() {
+		const v = vista();
+		return plan.estadoTopes(v.topesGasto, v.gastoDiario, hoyChile());
+	},
+	async topeGastoHoy() {
+		const v = vista();
+		return plan.topeHoy(v.topesGasto, v.movimientos, v.pagosFijos, hoyChile());
+	},
+	async comprometidoProximo() {
+		const v = vista();
+		return plan.comprometidoProximo(pagosCiclo(), plan.estimacionTarjetas(v.deudas, v.movimientos, v.cuotas, hoyChile()));
+	},
+	async comprometidoProximoResumen() {
+		const items = await fuenteDemo.comprometidoProximo();
+		return plan.comprometidoResumen(items ?? [], ingresoReferencia(vista(), hoyChile()));
+	},
+	async planDeuda() {
+		return planEstado();
+	},
+	async planDeudaResumen() {
+		const v = vista();
+		const hoy = hoyChile();
+		const enCurso = pagosCiclo().filter((p) => p.en_curso);
+		return plan.planDeudaResumen(planEstado(), ingresoReferencia(v, hoy), enCurso, v.topesGasto, {
+			objetivo: v.perfil?.colchon_objetivo ?? null,
+			actual: v.perfil?.colchon_actual ?? 0
+		});
+	},
+	async agregarDeudaPlan(origen, referencia, nombre) {
+		const d = vista();
+		const base = { nombre: nombre?.trim() || null, banco: null, producto_tipo: null, producto_nombre: null, comercio_clave: null, monto_compra: null, cuotas_total: null, instancia: null, fecha: null, deuda_manual_id: null };
+		const orden = Math.max(0, ...d.planDeuda.map((p) => p.orden)) + 1;
+		const id = crypto.randomUUID();
+		const agregado = new Date().toISOString();
+		const duplicada = () => new ErrorDuplicado('esa deuda ya está en el plan');
+		if (origen === 'producto') {
+			const [banco, tipo, ...resto] = referencia.split(':');
+			const nombreProd = resto.join(':');
+			const p = d.deudas.find((x) => x.banco === banco && x.tipo === tipo && x.nombre === nombreProd);
+			if (!p) throw new Error('deuda no encontrada');
+			if (d.planDeuda.some((x) => x.origen === 'producto' && x.banco === banco && x.producto_tipo === tipo && x.producto_nombre === nombreProd)) throw duplicada();
+			datos().planDeuda.push({ ...base, plan_deuda_id: id, orden, origen, banco, producto_tipo: tipo, producto_nombre: nombreProd, saldo_inicial: Math.max(Math.round(p.saldo_deuda_clp ?? 0), 0), agregado });
+		} else if (origen === 'compra') {
+			const c = cat.comprasEnCuotas(d.movimientos).find((x) => x.movimientos.includes(referencia));
+			if (!c) throw new Error('compra en cuotas no encontrada');
+			if (d.planDeuda.some((x) => esLaCompra(x, c))) throw duplicada();
+			datos().planDeuda.push({
+				...base,
+				plan_deuda_id: id,
+				orden,
+				origen,
+				banco: c.banco,
+				producto_nombre: c.producto_nombre,
+				comercio_clave: c.comercio_clave,
+				monto_compra: c.monto_compra,
+				cuotas_total: c.cuotas_total,
+				instancia: c.instancia,
+				fecha: c.fecha_hasta,
+				saldo_inicial: Math.max(c.saldo, 0),
+				agregado
+			});
+		} else {
+			const m = d.deudasManuales.find((x) => x.deuda_manual_id === referencia);
+			if (!m) throw new Error('deuda no encontrada');
+			if (d.planDeuda.some((x) => x.origen === 'manual' && x.deuda_manual_id === referencia)) throw duplicada();
+			datos().planDeuda.push({ ...base, plan_deuda_id: id, orden, origen, deuda_manual_id: referencia, saldo_inicial: m.saldo, agregado });
+		}
+		return id;
+	},
+	async ordenarPlanDeuda(ids) {
+		const lista = datos().planDeuda;
+		const ordenada = [...lista].sort((a, b) => {
+			const ia = ids.indexOf(a.plan_deuda_id);
+			const ib = ids.indexOf(b.plan_deuda_id);
+			return (ia < 0 ? Infinity : ia) - (ib < 0 ? Infinity : ib) || a.orden - b.orden;
+		});
+		ordenada.forEach((p, i) => (p.orden = i + 1));
+	},
+	async quitarDeudaPlan(id) {
+		const d = datos();
+		d.planDeuda = d.planDeuda.filter((p) => p.plan_deuda_id !== id);
+	},
+	async guardarColchon(objetivo, actual) {
+		const d = datos();
+		if (d.perfil) d.perfil = { ...d.perfil, colchon_objetivo: objetivo, colchon_actual: actual };
+	},
+	async avisos() {
+		const v = vista();
+		const hoy = hoyChile();
+		const caja = (await fuenteDemo.cajaResumen())?.find((c) => c.ciclo === cicloDe(hoy).ciclo) ?? null;
+		return plan.avisos({ caja, pagos: pagosCiclo(), topes: plan.estadoTopes(v.topesGasto, v.gastoDiario, hoy), movs: v.movimientos, pendiente: pendiente(), hoy });
 	},
 	async conciliacion() {
 		const hoy = hoyChile();

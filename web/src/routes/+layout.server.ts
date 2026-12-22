@@ -1,3 +1,5 @@
+import { contadorMenu } from '$lib/categorizar';
+import { hoyChile, mesDe } from '$lib/fechas';
 import type { LayoutServerLoad } from './$types';
 
 export const load: LayoutServerLoad = async ({ locals, url }) => {
@@ -9,7 +11,8 @@ export const load: LayoutServerLoad = async ({ locals, url }) => {
 	if (conDatos && !locals.modoDemo && perfil === null && (await d.aceptarInvitacion())) {
 		[perfil, publicaciones] = await Promise.all([d.usuario().catch(() => null), d.publicaciones().catch(() => [])]);
 	}
-	const hogar = conDatos && perfil ? await d.miHogar().catch(() => null) : null;
+	const [hogar, pendiente] =
+		conDatos && perfil ? await Promise.all([d.miHogar().catch(() => null), d.categorizacionPendiente().catch(() => null)]) : [null, null];
 	const actualizado = publicaciones.reduce<string | null>((max, p) => (!max || p.publicado_en > max ? p.publicado_en : max), null);
 	return {
 		modoDemo: locals.modoDemo,
@@ -17,6 +20,7 @@ export const load: LayoutServerLoad = async ({ locals, url }) => {
 		nombre: hogar?.yo?.nombre ?? perfil?.nombre_visible ?? null,
 		vinculado: locals.modoDemo || perfil !== null,
 		rol: hogar?.rol ?? 'solo',
+		porCategorizar: contadorMenu(pendiente, mesDe(hoyChile())),
 		actualizado
 	};
 };

@@ -2,16 +2,17 @@
 	import { untrack } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
+	import CambiarCategoria from '$lib/componentes/CambiarCategoria.svelte';
 	import FilaMovimiento from '$lib/componentes/FilaMovimiento.svelte';
 	import Filtros, { type ValoresFiltro } from '$lib/componentes/Filtros.svelte';
 	import Icono from '$lib/componentes/Icono.svelte';
 	import SelectorMes from '$lib/componentes/SelectorMes.svelte';
 	import Vacio from '$lib/componentes/Vacio.svelte';
-	import { colorCategoria, nombreCategoria } from '$lib/categorias';
 	import { parametroMes } from '$lib/fechas';
 	import { clp, fecha, NOMBRES_ESTADO, NOMBRES_FLUJO, nombreBanco } from '$lib/formato';
 
 	let { data } = $props();
+	const puedeEditar = $derived(data.rol !== 'miembro');
 
 	let filtro = $state<ValoresFiltro>(untrack(() => ({ ...data.filtro })));
 	$effect.pre(() => {
@@ -85,8 +86,8 @@
 									<span class="principal">{m.comercio ?? m.glosa}</span>
 									{#if m.comercio}<small>{m.glosa}</small>{/if}
 								</td>
-								<td>
-									<span class="cat"><span class="punto" style:background={colorCategoria(m.categoria)}></span>{nombreCategoria(m.categoria)}</span>
+								<td class="categoria">
+									<CambiarCategoria {m} editable={puedeEditar} />
 									<small>{NOMBRES_FLUJO[m.tipo_flujo]}</small>
 								</td>
 								<td>
@@ -114,7 +115,7 @@
 			</div>
 			<ul class="lista-movil">
 				{#each data.filas as m (m.movimiento_id)}
-					<FilaMovimiento {m} conFecha />
+					<FilaMovimiento {m} conFecha editable={puedeEditar} />
 				{/each}
 			</ul>
 			<nav class="paginacion" aria-label="Paginación">
@@ -214,10 +215,8 @@
 		white-space: nowrap;
 	}
 
-	.cat {
-		display: inline-flex;
-		align-items: center;
-		gap: 6px;
+	.categoria {
+		min-width: 180px;
 	}
 
 	.der {

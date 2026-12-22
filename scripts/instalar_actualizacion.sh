@@ -26,5 +26,5 @@ fi
 mkdir -p "$HOME/.fpc/logs" "$HOME/Library/LaunchAgents"
 sed -e "s#__RAIZ__#$(pwd)#g" -e "s#__HOME__#$HOME#g" scripts/launchd/$ETIQUETA.plist > "$DESTINO"
 launchctl bootstrap "gui/$(id -u)" "$DESTINO"
-echo "agente instalado: revisa cada minuto si la app pidió actualizar y corre una vez al día desde las 7:00"
+echo "agente instalado: revisa cada minuto si la app pidió actualizar y corre sola desde las 7:00, 13:00 y 20:00"
 echo "log: $HOME/.fpc/logs/actualizacion.log"

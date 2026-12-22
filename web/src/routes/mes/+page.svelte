@@ -1,7 +1,10 @@
 <script lang="ts">
 	import { enhance } from '$app/forms';
 	import BarraProgreso from '$lib/componentes/BarraProgreso.svelte';
+	import CajaDelCiclo from '$lib/componentes/CajaDelCiclo.svelte';
 	import CampoMonto from '$lib/componentes/CampoMonto.svelte';
+	import ConsumoMes from '$lib/componentes/ConsumoMes.svelte';
+	import DisponibleHoy from '$lib/componentes/DisponibleHoy.svelte';
 	import Icono from '$lib/componentes/Icono.svelte';
 	import Vacio from '$lib/componentes/Vacio.svelte';
 	import type { PagoCiclo } from '$lib/datos/tipos';
@@ -209,6 +212,13 @@
 				{/each}
 			</ul>
 		</section>
+
+		{#if data.extra}
+			{@const x = data.extra}
+			<DisponibleHoy saldos={x.saldos} saldosAl={x.saldosAl} compromisos={x.compromisos} sueldo={x.sueldo} hoy={data.hoy} faltanTablas={x.faltanTablas} />
+			<CajaDelCiclo resumen={x.cajaResumen} filas={x.cajaCiclo} cicloHoy={x.cicloHoy} cicloVer={x.cicloVer} />
+			<ConsumoMes mes={x.mes} actual={x.actual} anterior={x.anterior} categorias={x.categorias} />
+		{/if}
 	{/if}
 </div>
 
