@@ -5,6 +5,7 @@ personal de cada entrada vive en `spec/privado/` (ignorado por git).
 
 ## 2026-12-22
 
+- Despliegue en el proyecto de Vercel `cuotazo` (el que se usa) desde la raíz, con `.vercelignore` que sube solo `web/`; el despliegue anterior del día había ido por error a otro proyecto enlazado en `web/.vercel`.
 - Web, *Mis pagos del mes*: el Resumen muestra "Pagado X de Y" con barra, lo vencido primero y los próximos 3
   vencimientos del ciclo, con enlace a `/mes`. En `/mes` la sección Pagos pasa a ser una línea de tiempo del ciclo por
   fecha (o agrupada en Fijos, Créditos y Tarjetas), con total, pagado y falta arriba, estado por ítem (pagado, solo

@@ -1,0 +1,7 @@
+/*
+!/web
+/web/node_modules
+/web/.svelte-kit
+/web/.vercel
+/web/.env*
+!/web/.env.example

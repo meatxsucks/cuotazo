@@ -56,8 +56,10 @@ cd web
 npm run dev                                                   # con web/.env (PUBLIC_SUPABASE_URL y PUBLIC_SUPABASE_ANON_KEY)
 PUBLIC_SUPABASE_URL= PUBLIC_SUPABASE_ANON_KEY= npx vite dev   # modo demo, sin login
 npm run check && npx vitest run && npm run build
-vercel deploy --prod --yes                                    # en el equipo de Vercel del proyecto
+cd .. && vercel deploy --prod --yes                           # desde la raíz: el proyecto `cuotazo` usa web/ como directorio raíz
 ```
+
+`.vercelignore` sube solo `web/`, sin `.env` ni reglas privadas. `web/.vercel` apunta a otro proyecto de Vercel y no se usa para desplegar.
 
 Las capturas de `docs/capturas/` se sacan del modo demo con Playwright y Chrome local.
 
