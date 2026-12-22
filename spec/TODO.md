@@ -45,7 +45,7 @@ Cada fase termina con algo que se puede demostrar. No se pasa de fase sin cumpli
 - [ ] Cuadratura del estado CMR: el estado no trae saldo anterior (hoy queda como no evaluable)
 - [ ] Día de corte del sueldo desde `finanzas.perfil.dia_pago` hacia la bodega (hoy fijo en 25)
 - [ ] Versión React (Expo) en `app/` con paridad; reemplazar la de Svelte cuando esté aprobada
-- [ ] Aplicar en Neon solo `0014` a `0017` (`scripts/aplicar_migraciones_neon.sh --desde 0014 --hasta 0017`) y recargar el esquema de la Data API ([[ADR-013_Categorizacion_Topes_Y_Plan_De_Deudas]])
+- [x] Aplicar en Neon solo `0014` a `0017` (`scripts/aplicar_migraciones_neon.sh --desde 0014 --hasta 0017`) y recargar el esquema de la Data API ([[ADR-013_Categorizacion_Topes_Y_Plan_De_Deudas]])
 - [ ] Probar el modo por rango de `aplicar_migraciones_neon.sh` contra una base desechable (solo se probaron la lectura de la URL y la selección de archivos)
 - [x] Web: leer `movimiento_categorizado` y `gasto_diario_categorizado`; Resumen con topes, plan de deudas, próximo ciclo y avisos; `/ajustes` para topes, plan y colchón
 - [x] Web: pantalla `/categorizar` (categorizar movimientos y comercios, aceptar sugerencias, declarar cuotas; `?ver=cuotas` desde el aviso)

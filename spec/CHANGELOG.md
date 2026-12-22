@@ -5,6 +5,7 @@ personal de cada entrada vive en `spec/privado/` (ignorado por git).
 
 ## 2026-12-22
 
+- 0014–0017 aplicadas en Neon: respaldo `pg_dump` del esquema `finanzas`, ensayo en una transacción revertida comparando todas las vistas (solo cambian las filas de carga de cuotas, como se esperaba), aplicación en una transacción y recarga del esquema. Web desplegada en Vercel producción y trabajador reactivado.
 - Migraciones `0014_categorizacion_y_cuotas`, `0015_topes_de_gasto`, `0016_comprometido_proximo` y `0017_plan_deudas`
   ([[ADR-013_Categorizacion_Topes_Y_Plan_De_Deudas]]): categorización propia por movimiento y por comercio que sobrevive a
   cada publicación, cuotas declaradas para compras en cuotas aún no facturadas, topes de gasto por día, semana, mes o año
