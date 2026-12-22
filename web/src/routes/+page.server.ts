@@ -1,4 +1,6 @@
-import { hoyChile, mesDe } from '$lib/fechas';
+import { hoyChile, mesDe, sumarMeses } from '$lib/fechas';
+import { resumenDeberes } from '$lib/pagos';
+import { promedioGasto } from '$lib/promedio';
 import { ritmoMes } from '$lib/topes';
 import type { PageServerLoad } from './$types';
 
@@ -10,7 +12,7 @@ export const load: PageServerLoad = async ({ locals }) => {
 		d.topeGastoHoy().catch(sinVista),
 		d.estadoTopes().catch(sinVista),
 		d.topesGasto().catch(sinVista),
-		d.gastoDiario(mesDe(hoy), hoy),
+		d.gastoDiario(sumarMeses(mesDe(hoy), -1), hoy),
 		d.planDeudaResumen().catch(sinVista),
 		d.pagosCiclo().catch(sinVista),
 		d.comprometidoProximoResumen().catch(sinVista),
@@ -18,6 +20,9 @@ export const load: PageServerLoad = async ({ locals }) => {
 		d.avisos().catch(sinVista),
 		d.categorizacionPendiente().catch(sinVista)
 	]);
+
+	const enCurso = (pagos ?? []).filter((p) => p.en_curso);
+	const promedio = promedioGasto(gasto, hoy, 1);
 
 	return {
 		hoy,
@@ -29,7 +34,8 @@ export const load: PageServerLoad = async ({ locals }) => {
 		sinCategoria: estados?.find((t) => t.tope_id == null) ?? null,
 		porCategorizar: pendiente?.find((p) => p.mes === mesDe(hoy))?.cantidad ?? 0,
 		plan,
-		tarjetasMes: (pagos ?? []).filter((p) => p.en_curso && p.origen === 'tarjeta'),
+		deberes: pagos ? resumenDeberes(enCurso, hoy) : null,
+		promedio: { actual: promedio.actual.conDatos ? promedio.actual.promedio : null, anterior: promedio.anterior?.promedio ?? null },
 		proximo,
 		detalleProximo: detalleProximo ?? [],
 		avisos: avisos ?? []

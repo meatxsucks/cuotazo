@@ -1,0 +1,76 @@
+# Reglas comunes a todos los bancos. Un banco puede ajustarlas en su propio archivo (por ejemplo match_provisional).
+# Cada regla lleva `fuente` (codigo | medido | supuesto) y `estado` (vigente | por_validar). Ver README.md.
+version: 1
+banco: comun
+actualizado: "2026-12-22"
+descripcion: >-
+  Política de doble conteo de la carga (sql/bodega/02_cargar.sql), emparejamiento de una compra provisional
+  (pendiente o no facturada) con su versión definitiva (facturada) y orden de inferencia de cuotas.
+
+estados_movimiento:
+  pendiente:
+    entrega: true
+    nota: "Autorización sin contabilizar. Provisional: se reemplaza en cada corrida."
+    fuente: codigo
+    estado: vigente
+  no_facturado:
+    entrega: true
+    nota: "Compra contabilizada que aún no entra a un estado de cuenta. Provisional: se reemplaza en cada corrida."
+    fuente: codigo
+    estado: vigente
+  facturado:
+    entrega: true
+    nota: "Movimiento de un estado de cuenta cerrado. Definitivo: la foto no cambia después del cierre."
+    fuente: codigo
+    estado: vigente
+  contable:
+    entrega: true
+    nota: Movimiento de cuenta (corriente, vista, Prima). Definitivo.
+    fuente: codigo
+    estado: vigente
+
+# Lo que hace hoy la carga para no contar dos veces una compra.
+doble_conteo:
+  rango_estado: "pendiente (1) < no_facturado (2) < facturado (3)"
+  reglas:
+    - >-
+      En stage, un pendiente o no facturado se marca duplicado si en la misma corrida existe otro movimiento del
+      mismo usuario y producto, con la misma fecha, el mismo monto absoluto y la misma cuota (1 si es al contado),
+      en un estado de rango mayor.
+    - >-
+      También se marca duplicado si en dw.fact_movimiento ya existe un facturado con otro movimiento_id y las mismas
+      claves (producto, fecha, monto absoluto, cuota).
+    - Antes de cargar se borran de dw todos los pendientes y no facturados del banco: la foto provisional se reemplaza entera.
+    - Lo que no es duplicado entra por MERGE sobre movimiento_id.
+  limites:
+    - Exige la misma fecha; falla si el banco corre la fecha al facturar (Falabella, cuota 0/N con +1 día).
+    - Exige el mismo monto; falla cuando el no facturado trae el total y el facturado la cuota (Santander en cuotas).
+    - No mira el comercio; dos compras distintas del mismo monto y día en el mismo producto se confunden.
+  fuente: codigo
+  estado: vigente
+
+# Propuesta para ADR-014: cómo reconocer que un facturado es la misma compra que un provisional ya visto.
+match_provisional:
+  claves:
+    - banco
+    - producto_id
+    - "comercio base: comercio_clave (ADR-013), sin el sufijo del tipo de compra"
+    - "fecha: ±3 días"
+    - "monto: igual, o el monto provisional igual al monto_total_compra del definitivo"
+  desempate: >-
+    El candidato más cercano en fecha que no esté ya emparejado; uno a uno, igual que la recuperación de
+    correcciones huérfanas de ADR-013.
+  holgura_dias: 3
+  fuente: supuesto
+  estado: por_validar
+  nota: La holgura de ±3 días y el comercio_clave ya se usan en ADR-013 (huérfanas y compra_en_cuotas).
+
+inferencia_cuotas:
+  orden:
+    - banco: cuotas informadas por el banco
+    - declarada: cuota_declarada de la persona (N = 1 es "revisada, al contado")
+    - sufijo: tipo de compra con N conocido (archivo del banco)
+    - impuesto: banda del impuesto DL 3475 (archivo del banco)
+    - desconocido: aviso cuotas_por_declarar
+  fuente: supuesto
+  estado: por_validar

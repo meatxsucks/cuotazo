@@ -2,10 +2,12 @@
 	import { SvelteSet } from 'svelte/reactivity';
 	import BarraProgreso from '$lib/componentes/BarraProgreso.svelte';
 	import Icono from '$lib/componentes/Icono.svelte';
+	import MarcaDeber from '$lib/componentes/MarcaDeber.svelte';
 	import Vacio from '$lib/componentes/Vacio.svelte';
 	import type { Aviso, EstadoTopeGasto, PagoCiclo } from '$lib/datos/tipos';
 	import { diasEntre } from '$lib/fechas';
-	import { clp, fecha, porcentaje } from '$lib/formato';
+	import { clp, fecha, mesCorto, porcentaje } from '$lib/formato';
+	import { estadoDeber, montoDeber, textoVence } from '$lib/pagos';
 	import { accionAviso, nombrePeriodo, ordenarAvisos, semaforoHoy, textoRestante, topeRelevante } from '$lib/topes';
 
 	let { data } = $props();
@@ -31,8 +33,8 @@
 	const relevantes = $derived(data.topes.filter(topeRelevante));
 	const resto = $derived(data.topes.filter((t) => !topeRelevante(t)));
 	const avisos = $derived(ordenarAvisos(data.avisos, descartados));
-	const totalTarjetas = $derived(data.tarjetasMes.reduce((s, p) => s + p.monto, 0));
-	const porPagarTarjetas = $derived(data.tarjetasMes.reduce((s, p) => s + p.por_pagar, 0));
+
+	const dia = (iso: string | null) => (iso ? `${Number(iso.slice(8, 10))} ${mesCorto(iso)}` : 'sin fecha');
 
 	const TEXTO_SEMAFORO = { verde: 'Vas bien hoy', amarillo: 'Te queda poco para hoy', rojo: 'Ya te pasaste hoy', sin_topes: '' };
 
@@ -109,6 +111,10 @@
 						</p>
 					{/if}
 				{/if}
+				<a class="promedio" href="/mes#promedio" title="Gasto del mes calendario dividido por los días transcurridos. Las compras en cuotas aún sin facturar se cuentan completas por ahora.">
+					Promedio diario este mes <strong class="num">{data.promedio.actual != null ? clp(data.promedio.actual) : 'sin datos'}</strong>
+					{#if data.promedio.anterior != null}<span>· mes pasado <strong class="num">{clp(data.promedio.anterior)}</strong></span>{/if}
+				</a>
 			</section>
 
 			<section class="tarjeta">
@@ -146,6 +152,39 @@
 			</section>
 		</div>
 
+		{#if data.deberes && data.deberes.cantidad}
+			{@const r = data.deberes}
+			<section class="tarjeta deberes">
+				<div class="tarjeta-cabecera">
+					<h2>Mis pagos del mes</h2>
+					<a href="/mes">Ver todos ({r.cantidad})</a>
+				</div>
+				<p class="avance">
+					Pagado <strong class="num">{clp(r.pagado)}</strong> de <span class="num">{clp(r.total)}</span>
+					<span class="tenue">{r.falta > 0 ? `· faltan ${clp(r.falta)}` : '· todo pagado'}</span>
+				</p>
+				<BarraProgreso valor={r.pagado} limite={Math.max(r.total, 1)} alto={8} avance />
+				{#if r.vencidos.length || r.proximos.length}
+					<ul class="lista-deberes">
+						{#each [...r.vencidos, ...r.proximos] as p (p.clave)}
+							{@const e = estadoDeber(p, data.hoy)}
+							<li class={e}>
+								<MarcaDeber estado={e} />
+								<span class="cuando num">{dia(p.fecha)}</span>
+								<span class="que">
+									<span class="nombre">{p.nombre}</span>
+									<span class="estado">{e === 'minimo' ? `Mínimo cubierto · ${textoVence(p.fecha, data.hoy).toLowerCase()}` : textoVence(p.fecha, data.hoy)}</span>
+								</span>
+								<span class="num valor">{clp(montoDeber(p))}</span>
+							</li>
+						{/each}
+					</ul>
+				{:else}
+					<p class="tenue chica">No queda nada por pagar en este ciclo.</p>
+				{/if}
+			</section>
+		{/if}
+
 		<div class="rejilla rejilla-2">
 			{#if data.plan}
 				{@const p = data.plan}
@@ -171,18 +210,6 @@
 						<p class="positivo">Todas las deudas del plan están saldadas.</p>
 					{/if}
 
-					{#if data.tarjetasMes.length}
-						<h3 class="sub">Este mes pagas {clp(totalTarjetas)} en tarjetas{porPagarTarjetas > 0 ? ` · faltan ${clp(porPagarTarjetas)}` : ''}</h3>
-						<ul class="pagos">
-							{#each data.tarjetasMes as t (t.clave)}
-								<li>
-									<span class="nombre">{t.nombre}</span>
-									<span class="insignia" class:acento={t.estado === 'pagado'} class:aviso={t.estado === 'minimo'}>{estadoPago(t)}</span>
-									<span class="num valor">{clp(t.monto)}</span>
-								</li>
-							{/each}
-						</ul>
-					{/if}
 
 					<div class="colchon">
 						{#if p.colchon_objetivo}
@@ -311,6 +338,83 @@
 
 	.rojo .luz {
 		background: var(--progreso-exceso);
+	}
+
+	.promedio {
+		margin-top: 4px;
+		font-size: 0.82rem;
+		color: var(--texto-2);
+		text-decoration: none;
+	}
+
+	.promedio strong {
+		color: var(--texto);
+	}
+
+	.avance {
+		margin-bottom: 8px;
+		font-size: 0.95rem;
+	}
+
+	.avance strong {
+		font-size: 1.15rem;
+	}
+
+	.lista-deberes {
+		list-style: none;
+		padding: 0;
+		margin: 12px 0 0;
+	}
+
+	.lista-deberes li {
+		display: flex;
+		align-items: center;
+		gap: 10px;
+		padding: 8px 0;
+		font-size: 0.86rem;
+	}
+
+	.lista-deberes li + li {
+		border-top: 1px solid var(--borde);
+	}
+
+	.lista-deberes .cuando {
+		flex: none;
+		width: 46px;
+		color: var(--texto-2);
+		font-size: 0.8rem;
+	}
+
+	.lista-deberes .que {
+		flex: 1;
+		min-width: 0;
+		display: flex;
+		flex-direction: column;
+	}
+
+	.lista-deberes .nombre {
+		font-weight: 600;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	.lista-deberes .estado {
+		font-size: 0.75rem;
+		color: var(--texto-3);
+	}
+
+	.lista-deberes li.vencido .estado,
+	.lista-deberes li.vencido .valor {
+		color: var(--negativo);
+		font-weight: 650;
+	}
+
+	.lista-deberes li.vencido {
+		background: var(--negativo-suave);
+		border-radius: 10px;
+		padding: 8px;
+		margin: 2px -8px;
 	}
 
 	.ritmo {

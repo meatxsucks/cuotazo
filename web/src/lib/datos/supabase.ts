@@ -139,7 +139,7 @@ export function crearFuenteSupabase(db: PostgrestClient<any, any, 'finanzas'>): 
 		},
 		async gastoDiario(desde, hasta) {
 			return conCorrecciones((_, gasto) =>
-				todas((a, b) => db.from(gasto).select('fecha, categoria, monto_gasto, cantidad').gte('fecha', desde).lte('fecha', hasta).order('fecha').range(a, b))
+				todas((a, b) => db.from(gasto).select('fecha, categoria, monto_gasto, cantidad').gte('fecha', desde).lte('fecha', hasta).order('fecha').order('categoria').range(a, b))
 			);
 		},
 		async movimientos(f) {

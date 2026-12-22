@@ -1,0 +1,327 @@
+# Reglas de negocio de Santander (personas).
+# Cada regla lleva `fuente` (codigo: lo hace hoy el extractor o el normalizador; medido: observado en datos reales;
+# supuesto: hipótesis sin datos) y `estado` (vigente o por_validar). Ver README.md.
+version: 1
+banco: santander
+actualizado: "2026-12-22"
+descripcion: >-
+  Cuenta corriente, tarjetas de crédito nacionales, línea de crédito y créditos (consumo e hipotecario).
+  Extractor: extractores/bancos/productos/santander.mjs. Normalizador: utils/normalizar_productos.py (santander).
+
+# Productos: cómo se reconoce cada uno en el extractor y qué id le da el normalizador.
+productos:
+  cuenta:
+    soportado: true
+    producto_id: "santander:cuenta:{indice}"
+    nombre: Cuenta Corriente
+    se_identifica_por: >-
+      API current-accounts (transactions y balances). El extractor recorre las cuentas con "Cuenta siguiente";
+      hoy entrega una sola cuenta corriente.
+    fuente: codigo
+    estado: vigente
+    nota: Cuentas de ahorro y más de 50 movimientos siguen pendientes (TODO Fase 2C).
+  tarjeta:
+    soportado: true
+    producto_id: "santander:tarjeta:{terminacion|indice}"
+    nombre: "nombre comercial del plástico (marca y tipo)"
+    subtipos: [nacional]
+    se_identifica_por: >-
+      Panel "Tarjetas" del inicio (orden de visita), card_devices_management (nombre del producto y terminación)
+      y cruceProductosOnline con AGRUPACIONCOMERCIAL = TCR. Se excluye el cupo en dólares (moneda USD o 013).
+      La marca y el tipo (por ejemplo, la gama) salen del nombre comercial; no se guardan números.
+    fuente: codigo
+    estado: vigente
+    nota: >-
+      Con más de una tarjeta, los estados de cuenta se reparten por posición (j % tarjetas); es frágil si el
+      banco cambia el orden.
+  linea:
+    soportado: true
+    producto_id: "santander:linea:{indice}"
+    nombre: Línea de crédito
+    se_identifica_por: cruceProductosOnline con AGRUPACIONCOMERCIAL = LCR (cupo, utilizado y disponible).
+    fuente: codigo
+    estado: vigente
+  consumo:
+    soportado: true
+    producto_id: "santander:consumo:{indice}"
+    nombre: Crédito de consumo
+    se_identifica_por: cruceProductoHipotecario con AGRUPACIONCOMERCIAL distinto de HIP.
+    fuente: codigo
+    estado: vigente
+    nota: Solo el primer crédito de la lista trae pagos y deuda pendiente (deudaPendientePrestamo).
+  hipotecario:
+    soportado: true
+    producto_id: "santander:hipotecario:{indice}"
+    nombre: Crédito hipotecario
+    se_identifica_por: cruceProductoHipotecario con AGRUPACIONCOMERCIAL = HIP; moneda UF o CLF se convierte con la UF del día.
+    fuente: codigo
+    estado: vigente
+
+# Facturación de la tarjeta: de dónde sale cada fecha y su regularidad.
+facturacion:
+  cierre:
+    campo: estadoCuentaNacional.FechaFactActual -> fecha_facturacion
+    dia_aprox: 23
+    rango_dias: [23, 26]
+    tolerancia_dias: 3
+    fuente: medido
+    estado: por_validar
+    confianza: media
+    casos: 4
+    nota: >-
+      Medido en la bodega local sobre los estados guardados. El cierre se corre cuando el día cae en fin de semana
+      o feriado. Confirmar con los estados del 23 y 24 de diciembre.
+  vencimiento:
+    campo: estadoCuentaNacional.FechaVenc -> fecha_vencimiento
+    dias_despues_cierre: [15, 17]
+    fuente: medido
+    estado: por_validar
+    confianza: media
+    casos: 4
+  proximo_cierre:
+    campo: estadoCuentaNacional.FechaProxFact -> fecha_proxima_facturacion
+    fuente: codigo
+    estado: vigente
+  cierre_anterior:
+    campo: estadoCuentaNacional.FechaFactAnt
+    fuente: codigo
+    estado: vigente
+    nota: El extractor la lee pero el normalizador no la usa.
+  cuotas_proximos_meses:
+    campo: estadoCuentaNacional.CuotasMes1..CuotasMes4
+    uso: >-
+      Cuota del mes k = vencimiento + k meses (fuente cuotas_proximos_meses). Más allá de esos cuatro meses se
+      proyecta cada compra en cuotas del último estado (fuente cuotas_compras).
+    fuente: codigo
+    estado: vigente
+  cuadratura:
+    regla: saldo anterior - pagos + compras + cargos = monto facturado, con holgura de un peso.
+    fuente: codigo
+    estado: vigente
+    nota: Un estado de tarjeta no cuadra con su cabecera (TODO Fase 2C).
+  monto_por_facturar:
+    regla: Suma de los cargos no facturados; se guarda pero no se usa para estimar (ADR-009).
+    fuente: codigo
+    estado: vigente
+
+# Estados que entrega el banco y cómo se arma cada movimiento.
+estados_movimiento:
+  pendiente:
+    entrega: false
+    fuente: codigo
+    estado: vigente
+    nota: Santander no separa autorizaciones pendientes; aparecen directamente como no facturadas.
+  no_facturado:
+    entrega: true
+    origen: consultaUltimosMovimientos.MatrizMovimientos (pestaña "Por facturar")
+    movimiento_id: "hash de banco + producto + fecha + glosa + monto + cuota (santander:h:...)"
+    glosa: "Comercio + ' ' + Descripcion; la descripción trae el tipo de compra (ver tipos_compra)"
+    cuotas: "no las informa: cuota_actual y cuotas_total llegan nulos"
+    monto: "Importe completo de la compra; signo por IndicadorDebeHaber (D = cargo)"
+    fuente: codigo
+    estado: vigente
+  facturado:
+    entrega: true
+    origen: estadoCuentaNacional.Matriz (pestaña "Facturados")
+    movimiento_id: "hash de banco + producto + fecha + glosa + monto + cuota (santander:h:...)"
+    glosa: "solo NombreComercio, sin la descripción del tipo de compra"
+    cuotas: "NumeroCuotas / TotalCuotas; el campo MontoCuota del banco trae el total de la compra (monto_total)"
+    monto: "MontoTxs: la cuota del mes en compras en cuotas; tipo por segmento (01 compra, 01/067 pago, 03 cargo, 04 cuota informativa)"
+    fuente: codigo
+    estado: vigente
+  cuota_informativa:
+    entrega: true
+    origen: estadoCuentaNacional.Matriz con segmento 04
+    cuotas: "cuota 0/N: la compra se informa en el primer estado sin cobro"
+    fuente: codigo
+    estado: vigente
+    nota: >-
+      El normalizador la descarta si la compra ya aparece con cuota 1 o más; si no, la carga como cuota 1 imputada
+      un mes después (cargar_cuota_cero).
+  contable:
+    entrega: true
+    origen: current-accounts/transactions
+    movimiento_id: "cc{indice}:{fecha contable}-{número de movimiento}, o hash si falta el número"
+    fuente: codigo
+    estado: vigente
+
+# Qué cambia cuando un movimiento pasa de no facturado a facturado.
+transicion_facturacion:
+  movimiento_id:
+    cambia: true
+    regla: El id es un hash que incluye glosa, monto y cuota; los tres cambian al facturar, así que el id nunca se conserva.
+    fuente: codigo
+    estado: vigente
+  glosa:
+    cambia: true
+    regla: >-
+      No facturado = "Comercio Descripcion" (con el sufijo del tipo de compra); facturado = solo el comercio.
+      Para emparejar se compara el comercio sin sufijo (comercio_clave, ADR-013).
+    fuente: medido
+    estado: vigente
+  monto:
+    cambia: true
+    regla: >-
+      Al contado se mantiene. En cuotas el no facturado trae el total y el facturado la cuota, con el total en
+      monto_total_compra.
+    fuente: medido
+    estado: por_validar
+  fecha:
+    cambia: false
+    regla: Se espera la misma fecha de compra; por si el banco la corre, se usa holgura de ±3 días.
+    fuente: supuesto
+    estado: por_validar
+
+# Tipo de compra según el sufijo de la glosa no facturada (glosa_norm: mayúsculas, sin tildes).
+tipos_compra:
+  - codigo: compra_normal
+    sufijo: COMPRA NORMAL
+    patron: "\\s+COMPRA NORMAL$"
+    modalidad: contado
+    cuotas: 1
+    interes: false
+    impuesto_dl3475: false
+    primer_cobro: primer_estado
+    fuente: medido
+    estado: vigente
+    confianza: alta
+  - codigo: tres_cuotas_precio_contado
+    sufijo: TRES CUOTAS PRECIO CONTADO
+    patron: "\\s+TRES CUOTAS PRECIO CONTADO$"
+    modalidad: cuotas
+    cuotas: 3
+    interes: false
+    impuesto_dl3475: false
+    primer_cobro: cuota_1_primer_estado
+    fuente: medido
+    estado: por_validar
+    confianza: media
+    nota: Sin interés ni impuesto; el primer estado ya cobra la cuota 1/3.
+  - codigo: n_cuotas_precio_contado
+    sufijo: N/CUOTAS PRECIO CONTADO
+    patron: "\\s+N/CUOTAS PRECIO CONTADO$"
+    modalidad: cuotas
+    cuotas: null
+    interes: false
+    impuesto_dl3475: false
+    primer_cobro: cuota_1_primer_estado
+    fuente: medido
+    estado: por_validar
+    confianza: media
+    nota: >-
+      N no viene en la glosa y, sin impuesto, no se puede inferir: queda para declarar (cuota_declarada) o hasta
+      que el estado de cuenta lo informe.
+  - codigo: cuota_comercio
+    sufijo: CUOTA COMERCIO
+    patron: "\\s+CUOTA COMERCIO$"
+    modalidad: cuotas
+    cuotas: null
+    interes: null
+    impuesto_dl3475: true
+    primer_cobro: diferido_0_de_n
+    fuente: medido
+    estado: por_validar
+    confianza: media
+    nota: >-
+      Diferida: el primer estado informa 0/N sin cobro y la cuota 1 llega en el estado siguiente. N se infiere del
+      impuesto (ver impuesto_dl3475). Si hay interés no se ha medido.
+  - codigo: cuota_fija
+    sufijo: CUOTA FIJA
+    patron: "\\s+CUOTA FIJA$"
+    modalidad: cuotas
+    cuotas: null
+    interes: null
+    impuesto_dl3475: true
+    primer_cobro: diferido_0_de_n
+    tratar_como: cuota_comercio
+    fuente: supuesto
+    estado: por_validar
+    confianza: baja
+    nota: Pocos o ningún caso facturado; se trata como CUOTA COMERCIO hasta verlo en un estado de cuenta.
+  - codigo: impuesto_dl3475
+    sufijo: IMPTO. DECRETO LEY 3475
+    patron: "\\s+IMPTO\\.? DECRETO LEY 3475$"
+    modalidad: impuesto
+    cuotas: 1
+    interes: false
+    impuesto_dl3475: false
+    primer_cobro: primer_estado
+    fuente: medido
+    estado: por_validar
+    confianza: media
+    nota: >-
+      Fila hermana de una compra en cuotas con impuesto (mismo comercio y fecha). Es un cargo al contado que se
+      cobra entero en el primer estado; no es gasto del comercio sino impuesto.
+
+# Impuesto de timbres y estampillas (DL 3475) sobre compras en cuotas: sirve para inferir N.
+impuesto_dl3475:
+  aplica: true
+  patron: "IMPTO\\.? DECRETO LEY 3475"
+  cobro: Al contado en el primer estado de cuenta de la compra.
+  relacion: >-
+    pct = |monto del impuesto| / |monto total de la compra| x 100, con la compra hermana del mismo comercio
+    (sin sufijo) y la misma fecha. Se busca la banda con desde_pct - tolerancia <= pct <= hasta_pct + tolerancia.
+  tolerancia_pct: 0.015
+  bandas:
+    - desde_pct: 0.24
+      hasta_pct: 0.26
+      cuotas: 3
+      fuente: medido
+      estado: por_validar
+      confianza: media
+      casos: null
+    - desde_pct: 0.40
+      hasta_pct: 0.42
+      cuotas: 6
+      fuente: medido
+      estado: por_validar
+      confianza: baja
+      casos: null
+    - desde_pct: 0.61
+      hasta_pct: 0.63
+      cuotas: 12
+      fuente: medido
+      estado: por_validar
+      confianza: baja
+      casos: null
+    - desde_pct: 0.80
+      hasta_pct: 0.80
+      cuotas: 18
+      o_mas: true
+      ambigua: true
+      fuente: medido
+      estado: por_validar
+      confianza: baja
+      casos: null
+      nota: 0,80% es el tope legal; 18, 24, 36 o más cuotas dan el mismo impuesto, así que N queda ambiguo y se pide declararlo.
+  fuente: medido
+  estado: por_validar
+  confianza: media
+  nota: >-
+    Medido con pocos casos. El impuesto se redondea al peso, así que en compras chicas el error relativo crece:
+    si el pct cae fuera de toda banda, no se infiere N. Confirmar con los estados del 23 y 24 de diciembre.
+
+# Orden para decidir cuántas cuotas tiene una compra no facturada.
+inferencia_cuotas:
+  orden:
+    - banco: cuotas informadas por el estado de cuenta (facturado)
+    - declarada: cuota_declarada de la persona (ADR-013)
+    - sufijo: tipos_compra con cuotas conocidas (TRES CUOTAS PRECIO CONTADO)
+    - impuesto: banda del impuesto DL 3475 (no ambigua)
+    - desconocido: aviso cuotas_por_declarar
+  fuente: supuesto
+  estado: por_validar
+
+# Ajustes propios del banco al emparejamiento provisional -> definitivo (ver comun.yaml).
+match_provisional:
+  comercio: comercio_clave sin el sufijo del tipo de compra (la glosa facturada no lo trae)
+  holgura_dias: 3
+  monto: igual, o el total del no facturado igual al monto_total_compra del facturado
+  descartar_hermana_impuesto: La fila del impuesto se empareja aparte con su propio cargo facturado al contado.
+  fuente: supuesto
+  estado: por_validar
+
+pendientes:
+  - Confirmar bandas del impuesto y el desfase 0/N de CUOTA COMERCIO con los estados del 23 y 24 de diciembre.
+  - Ver un caso de CUOTA FIJA facturado.
+  - Confirmar si la fecha de compra cambia entre no facturado y facturado.

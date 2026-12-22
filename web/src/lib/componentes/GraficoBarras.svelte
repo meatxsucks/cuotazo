@@ -19,7 +19,10 @@
 		resaltado = null,
 		onseleccion,
 		descripcion,
-		anchoMaxBarra = 40
+		anchoMaxBarra = 40,
+		notas = [],
+		etiquetaTotal = 'Total',
+		referencia = null
 	}: {
 		etiquetas: string[];
 		titulos?: string[];
@@ -30,6 +33,11 @@
 		onseleccion?: (i: number) => void;
 		descripcion: string;
 		anchoMaxBarra?: number;
+		/** línea extra del tooltip por barra */
+		notas?: string[];
+		etiquetaTotal?: string;
+		/** línea horizontal punteada de referencia */
+		referencia?: number | null;
 	} = $props();
 
 	let ancho = $state(0);
@@ -51,8 +59,9 @@
 		return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10) * mag;
 	}
 
-	const pasoY = $derived(paso(Math.max(...totales, 0)));
-	const maxY = $derived(Math.max(pasoY, Math.ceil(Math.max(...totales, 0) / pasoY) * pasoY));
+	const tope = $derived(Math.max(...totales, referencia ?? 0, 0));
+	const pasoY = $derived(paso(tope));
+	const maxY = $derived(Math.max(pasoY, Math.ceil(tope / pasoY) * pasoY));
 	const ticks = $derived(Array.from({ length: Math.round(maxY / pasoY) + 1 }, (_, i) => i * pasoY));
 	const anchoPlot = $derived(Math.max(0, ancho - IZQ - DER));
 	const altoPlot = $derived(alto - ABAJO - ARRIBA);
@@ -114,6 +123,9 @@
 					>
 				{/if}
 			{/each}
+			{#if referencia != null && referencia > 0}
+				<line x1={IZQ} x2={ancho - DER} y1={y(referencia)} y2={y(referencia)} class="referencia" />
+			{/if}
 			{#if seleccionado != null && n}
 				<rect
 					x={IZQ + seleccionado * banda + 1}
@@ -166,12 +178,13 @@
 		{#if hover != null}
 			<div class="tooltip" style:left="{tooltipX}px" role="tooltip">
 				<p class="titulo">{titulos[hover]}</p>
+				{#if notas[hover]}<p class="nota">{notas[hover]}</p>{/if}
 				{#if series.length > 1}
 					{#each series.filter((s) => (s.valores[hover!] ?? 0) > 0) as s (s.id)}
 						<p class="fila"><span class="punto" style:background={s.color}></span><span class="nombre">{s.nombre}</span><span class="num">{clp(s.valores[hover!])}</span></p>
 					{/each}
 				{/if}
-				<p class="fila total"><span class="nombre">Total</span><span class="num">{clp(totales[hover])}</span></p>
+				<p class="fila total"><span class="nombre">{etiquetaTotal}</span><span class="num">{clp(totales[hover])}</span></p>
 			</div>
 		{/if}
 	{/if}
@@ -218,6 +231,18 @@
 
 	.barra.atenuada {
 		opacity: 0.35;
+	}
+
+	.referencia {
+		stroke: var(--texto-2);
+		stroke-width: 1.5;
+		stroke-dasharray: 5 4;
+		pointer-events: none;
+	}
+
+	.nota {
+		color: var(--texto-2);
+		margin-bottom: 4px;
 	}
 
 	.marco {

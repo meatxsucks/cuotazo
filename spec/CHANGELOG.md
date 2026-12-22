@@ -5,6 +5,26 @@ personal de cada entrada vive en `spec/privado/` (ignorado por git).
 
 ## 2026-12-22
 
+- Web, *Mis pagos del mes*: el Resumen muestra "Pagado X de Y" con barra, lo vencido primero y los próximos 3
+  vencimientos del ciclo, con enlace a `/mes`. En `/mes` la sección Pagos pasa a ser una línea de tiempo del ciclo por
+  fecha (o agrupada en Fijos, Créditos y Tarjetas), con total, pagado y falta arriba, estado por ítem (pagado, solo
+  mínimo, pendiente, vencido; insignia *Auto* si se detecta con el banco), marcar pagado a un toque y rótulo de tarjeta
+  *Facturado* o *Estimado · se confirma el día X* (próxima facturación informada por el banco o la última más un mes).
+  La lógica vive en `web/src/lib/pagos.ts`, con pruebas. Sin migraciones: lee `pagos_ciclo` y `deuda_producto`.
+- Web, gasto promedio diario: gasto del mes calendario / días transcurridos, contra el mes anterior completo y el promedio
+  de los últimos 12 meses completos con datos. Una línea en "Hoy puedes gastar" y una sección en `/mes` con barras de 13
+  meses (12 completos y el en curso), total del mes al tocar y línea del promedio de 12 meses. Gasto = filas de
+  `gasto_diario_categorizado` (gasto e intereses) sin categorías de ingreso, pago de tarjeta o crédito ni traspaso; las
+  compras en cuotas sin facturar se cuentan completas hasta ADR-014. Lógica en `web/src/lib/promedio.ts`, con pruebas.
+- Demo: la historia sintética cubre 12 meses atrás y lo vencido del ciclo viene marcado como pagado salvo el último pago
+  manual, que queda vencido.
+
+- Capa semántica de reglas de negocio por banco en `reglas/bancos/` (`comun`, `santander`, `falabella`, `bci` en YAML,
+  `esquema.json` y README con glosario): productos y cómo se identifican, cierre y vencimiento de la tarjeta, estados de
+  movimiento, qué cambia al facturar, tipos de compra por sufijo de glosa, bandas del impuesto DL 3475 para inferir
+  cuotas, política de doble conteo de la carga y claves propuestas para emparejar provisional → definitivo. Cada regla
+  marca `fuente` y `estado`; las de cuotas diferidas y bandas quedan `por_validar`. `scripts/test_reglas_bancos.py`
+  valida esquema, bandas y ausencia de datos sensibles. El pipeline todavía no las lee.
 - 0014–0017 aplicadas en Neon: respaldo `pg_dump` del esquema `finanzas`, ensayo en una transacción revertida comparando todas las vistas (solo cambian las filas de carga de cuotas, como se esperaba), aplicación en una transacción y recarga del esquema. Web desplegada en Vercel producción y trabajador reactivado.
 - Migraciones `0014_categorizacion_y_cuotas`, `0015_topes_de_gasto`, `0016_comprometido_proximo` y `0017_plan_deudas`
   ([[ADR-013_Categorizacion_Topes_Y_Plan_De_Deudas]]): categorización propia por movimiento y por comercio que sobrevive a

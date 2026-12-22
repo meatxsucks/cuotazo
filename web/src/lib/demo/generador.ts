@@ -24,6 +24,7 @@ import type {
 	Usuario
 } from '$lib/datos/tipos';
 import { cicloDe } from '$lib/caja';
+import { pagosCicloDemo } from '$lib/mes';
 import type { Correcciones } from './categorizacion';
 import type { PlanDemo } from './plan';
 import {
@@ -104,7 +105,7 @@ export function generarDatosDemo(hoy = hoyChile()): DatosDemo {
 	const elegir = <T>(xs: T[]): T => xs[Math.floor(r() * xs.length)];
 
 	const mesHoy = mesDe(hoy);
-	const inicio = sumarMeses(mesHoy, -5);
+	const inicio = sumarMeses(mesHoy, -12);
 	const movimientos: Movimiento[] = [];
 	let n = 0;
 
@@ -435,6 +436,8 @@ export function generarDatosDemo(hoy = hoyChile()): DatosDemo {
 		alerta_pronostico: true
 	});
 
+	const deudasManuales = deudasManualesDemo(hoy);
+
 	const publicaciones: Publicacion[] = [
 		['movimiento', movimientos.length], ['gasto_diario', gastoDiario.length], ['resumen_mensual', resumen.length],
 		['deuda_producto', deudas.length], ['deuda_cuota_mes', cuotas.length], ['saldo_cuenta', saldos.length]
@@ -460,10 +463,10 @@ export function generarDatosDemo(hoy = hoyChile()): DatosDemo {
 			colchon_actual: 420_000
 		},
 		pagosFijos,
-		deudasManuales: deudasManualesDemo(hoy),
+		deudasManuales,
 		sobres: sobresDemo(),
 		anotaciones: anotacionesDemo(hoy),
-		marcas: {},
+		marcas: marcasDemo(hoy, pagosFijos, deudasManuales, deudas),
 		compras: comprasDemo(hoy),
 		hogar: {
 			rol: 'titular',
@@ -489,6 +492,15 @@ function pagoVigente(p: PagoFijo, mes: string): boolean {
 }
 
 const idDemo = (serie: number, n: number) => `00000000-0000-4000-${serie}000-${String(n).padStart(12, '0')}`;
+
+// Lo que ya venció en el ciclo queda marcado como pagado, salvo el último vencimiento a mano, que queda vencido
+function marcasDemo(hoy: string, pagosFijos: PagoFijo[], deudasManuales: DeudaManual[], deudas: DeudaProducto[]): Record<string, boolean> {
+	const vencidos = pagosCicloDemo(hoy, { pagosFijos, deudasManuales, deudas, marcas: {} }).filter(
+		(p) => p.en_curso && p.estado === 'pendiente' && p.fecha != null && p.fecha < hoy
+	);
+	const pendiente = vencidos.filter((p) => !p.automatico).sort((a, b) => (b.fecha ?? '').localeCompare(a.fecha ?? ''))[0];
+	return Object.fromEntries(vencidos.filter((p) => p !== pendiente).map((p) => [`${p.ciclo}|${p.clave}`, true]));
+}
 
 function pagosFijosDemo(inicio: string, mesHoy: string): PagoFijo[] {
 	const base = { hasta: null, activo: true, desde: inicio };

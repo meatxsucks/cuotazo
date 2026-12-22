@@ -3,16 +3,18 @@ import { porCategoria } from '$lib/agregados';
 import { cicloDe, compromisosHastaSueldo, proximoSueldo } from '$lib/caja';
 import { ErrorNoDisponible } from '$lib/datos';
 import type { CajaCiclo, FuenteDatos } from '$lib/datos/tipos';
-import { finDeMes, hoyChile, mesDeParametro, sumarDias, sumarMeses } from '$lib/fechas';
+import { finDeMes, hoyChile, mesDe, mesDeParametro, sumarDias, sumarMeses } from '$lib/fechas';
 import { entero } from '$lib/formularios';
 import { balanceMes, planCiclo, sobresDelMes } from '$lib/mes';
+import { proximaFacturacion } from '$lib/pagos';
+import { promedioGasto } from '$lib/promedio';
 import type { Actions, PageServerLoad } from './$types';
 
 export const load: PageServerLoad = async ({ locals, url }) => {
 	const d = locals.datos;
 	const hoy = hoyChile();
 	const enCurso = url.searchParams.get('ciclo') !== 'proximo';
-	const [pagosCiclo, sobres, estados, saldos, perfil] = await Promise.all([d.pagosCiclo(), d.sobres(), d.estadoSobres(), d.saldos(), d.perfil()]);
+	const [pagosCiclo, sobres, estados, saldos, perfil, deudas] = await Promise.all([d.pagosCiclo(), d.sobres(), d.estadoSobres(), d.saldos(), d.perfil(), d.deudas()]);
 	if (!pagosCiclo) return { disponible: false as const, enCurso, hoy };
 
 	const actual = cicloDe(hoy);
@@ -30,6 +32,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 		hoy,
 		ciclo,
 		pagos,
+		facturacion: proximaFacturacion(deudas, hoy),
 		sobres: delMes,
 		ingreso,
 		ingresoReal: sueldo > 0,
@@ -44,7 +47,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 async function detalleDelMes(d: FuenteDatos, url: URL, hoy: string, cajaCiclo: CajaCiclo[] | null) {
 	const mes = mesDeParametro(url.searchParams.get('mes'));
 	const cicloHoy = cicloDe(hoy).ciclo;
-	const [saldos, publicaciones, cajaResumen, loQueViene, pagosFijos, manuales, deudas, perfil, resumen, gasto] = await Promise.all([
+	const [saldos, publicaciones, cajaResumen, loQueViene, pagosFijos, manuales, deudas, perfil, resumen, gasto, historia] = await Promise.all([
 		d.saldos(),
 		d.publicaciones(),
 		d.cajaResumen(),
@@ -54,7 +57,8 @@ async function detalleDelMes(d: FuenteDatos, url: URL, hoy: string, cajaCiclo: C
 		d.deudas(),
 		d.perfil(),
 		d.resumenMensual(sumarMeses(mes, -1), mes),
-		d.gastoDiario(mes, finDeMes(mes))
+		d.gastoDiario(mes, finDeMes(mes)),
+		d.gastoDiario(sumarMeses(mesDe(hoy), -12), hoy)
 	]);
 	const cicloActual = cajaResumen?.find((c) => c.ciclo === cicloHoy);
 	const sueldo = cicloActual?.proximo_sueldo ?? proximoSueldo(hoy, perfil?.dia_pago);
@@ -73,7 +77,8 @@ async function detalleDelMes(d: FuenteDatos, url: URL, hoy: string, cajaCiclo: C
 		cicloVer: pedido && /^\d{4}-\d{2}$/.test(pedido) ? `${pedido}-01` : cicloHoy,
 		actual: resumen.find((r) => r.mes === mes) ?? null,
 		anterior: resumen.find((r) => r.mes === sumarMeses(mes, -1)) ?? null,
-		categorias: porCategoria(gasto)
+		categorias: porCategoria(gasto),
+		promedio: promedioGasto(historia, hoy, 12)
 	};
 }
 

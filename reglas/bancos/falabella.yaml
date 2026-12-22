@@ -1,0 +1,192 @@
+# Reglas de negocio de Banco Falabella (cuenta, CMR, línea y crédito).
+# Cada regla lleva `fuente` (codigo | medido | supuesto) y `estado` (vigente | por_validar). Ver README.md.
+version: 1
+banco: falabella
+actualizado: "2026-12-22"
+descripcion: >-
+  Cuenta vista o corriente, tarjeta CMR, línea de crédito y créditos. Extractor:
+  extractores/bancos/productos/falabella.mjs (JSON interno del sitio, con la tabla de pantalla como respaldo).
+  Normalizador: utils/normalizar_productos.py (falabella).
+
+productos:
+  cuenta:
+    soportado: true
+    producto_id: "falabella:cuenta:{terminacion|indice}"
+    nombre: Cuenta Vista o Cuenta Corriente
+    se_identifica_por: Bloque de producto del inicio y JSON de movimientos de cuenta; tipo "vista" o corriente.
+    fuente: codigo
+    estado: vigente
+  tarjeta:
+    soportado: true
+    producto_id: "falabella:tarjeta:{terminacion|indice}"
+    nombre: "CMR (nombre comercial del plástico)"
+    subtipos: [nacional]
+    se_identifica_por: >-
+      Texto del bloque CMR del inicio (nombre que empieza en "CMR") y encabezado del componente de movimientos;
+      cupos y facturación desde creditCardAccount y billingSummary.
+    fuente: codigo
+    estado: vigente
+  linea:
+    soportado: true
+    producto_id: "falabella:linea:{indice}"
+    nombre: Línea de crédito
+    se_identifica_por: Respuestas internas de líneas (cupo, utilizado, disponible).
+    fuente: codigo
+    estado: vigente
+  consumo:
+    soportado: true
+    producto_id: "falabella:consumo:{indice}"
+    nombre: "nombre del crédito en el portal"
+    se_identifica_por: Respuestas internas de créditos; es hipotecario si el nombre dice "hipotec", si no consumo.
+    fuente: codigo
+    estado: vigente
+    nota: Tasa y CAE no llegan y la cuota puede llegar en 0 (TODO Fase 2C).
+  hipotecario:
+    soportado: false
+    producto_id: "falabella:hipotecario:{indice}"
+    se_identifica_por: Mismo origen que consumo, por nombre; no se ha visto un caso.
+    fuente: codigo
+    estado: por_validar
+
+facturacion:
+  cierre:
+    campo: billingSummary.lastBillingSummary.lastBillingDate -> fecha_facturacion
+    dia_aprox: 14
+    rango_dias: [14, 14]
+    tolerancia_dias: 3
+    fuente: medido
+    estado: por_validar
+    confianza: media
+    casos: 4
+  vencimiento:
+    campo: lastBillingSummary.expirationDate -> fecha_vencimiento
+    dias_despues_cierre: [16, 16]
+    fuente: medido
+    estado: por_validar
+    confianza: media
+    casos: 4
+  proximo_cierre:
+    campo: nextBillingSummary.nextBillingDate (o proxima_facturacion de pantalla)
+    fuente: codigo
+    estado: vigente
+  proximo_vencimiento:
+    campo: creditCardAccount.nextDueDate o nextBillingSummary.nextExpirationDate
+    regla: Se usa el vencimiento del último estado mientras no haya pasado; después, el próximo.
+    fuente: codigo
+    estado: vigente
+  pagado:
+    regla: >-
+      Lo pagado del último estado = monto facturado - deuda pendiente (pendingPaymentAmount). Si no hay deuda
+      pendiente, abonos posteriores a la facturación.
+    fuente: codigo
+    estado: vigente
+  cuotas_proyectadas:
+    campo: projectedBillingStatements -> cuota_mes (fuente cuotas_proyectadas), solo en pesos
+    fuente: codigo
+    estado: por_validar
+    nota: Puede incluir compras al contado ya pactadas (posible doble conteo, Backlog).
+  cuadratura:
+    regla: El estado CMR no trae saldo anterior; queda como no evaluable.
+    fuente: codigo
+    estado: vigente
+
+estados_movimiento:
+  pendiente:
+    entrega: true
+    origen: "transacción con transactionType = A, o fila de pantalla sin fecha"
+    movimiento_id: "falabella:{transactionId del banco}"
+    fuente: codigo
+    estado: vigente
+  no_facturado:
+    entrega: true
+    origen: JSON del componente CMR, pestaña de no facturados
+    movimiento_id: "falabella:{transactionId}; en compras en cuotas el id lleva prefijo C001..."
+    glosa: transaction.description
+    cuotas: "installmentInfo trae cuota_actual y cuotas_total también antes de facturar"
+    monto: "installmentAmount (la cuota) si es en cuotas, si no transactionAmount; monto_total = transactionAmount"
+    fuente: medido
+    estado: vigente
+  facturado:
+    entrega: true
+    origen: JSON del componente CMR, pestaña de facturados y períodos anteriores
+    movimiento_id: "falabella:{transactionId}"
+    glosa: transaction.description
+    cuotas: installmentInfo.currentInstallmentNumber / totalInstallmentNumber
+    monto: igual que en no facturado
+    fuente: codigo
+    estado: vigente
+  cuota_informativa:
+    entrega: true
+    origen: facturado con cuota_actual = 0 y cuotas_total > 1 (0/N)
+    cuotas: "cuota 0/N: primer estado sin cobro"
+    fuente: codigo
+    estado: vigente
+    nota: Igual que en Santander, se descarta si ya hay cuota 1 o se carga como cuota 1 del mes siguiente.
+  contable:
+    entrega: true
+    origen: JSON de movimientos de cuenta
+    movimiento_id: "falabella:{id del banco}"
+    fuente: codigo
+    estado: vigente
+
+transicion_facturacion:
+  pendiente_a_no_facturado:
+    cambia_id: true
+    regla: El id del banco cambia al pasar de pendiente a no facturado.
+    fuente: medido
+    estado: vigente
+  movimiento_id_contado:
+    cambia: false
+    regla: Al contado el id del banco se mantiene al facturar; el MERGE por id actualiza la fila.
+    fuente: medido
+    estado: vigente
+  movimiento_id_cuotas:
+    cambia: true
+    regla: >-
+      El no facturado en cuotas usa un id con prefijo C001...; la cuota 0/N facturada llega con otro id.
+    fuente: medido
+    estado: por_validar
+  fecha_cuotas:
+    cambia: true
+    desfase_dias: 1
+    regla: La cuota 0/N facturada llega con la fecha de compra corrida en +1 día.
+    fuente: medido
+    estado: por_validar
+    confianza: media
+  glosa:
+    cambia: false
+    regla: Se espera la misma descripción en ambos estados.
+    fuente: supuesto
+    estado: por_validar
+
+# Falabella no marca el tipo de compra en la glosa: las cuotas vienen en el JSON.
+tipos_compra: []
+
+impuesto_dl3475:
+  aplica: false
+  fuente: supuesto
+  estado: por_validar
+  nota: >-
+    No se ha visto una fila separada de impuesto en CMR. Si aparece, el extractor la clasifica como "impuesto"
+    por la glosa.
+
+inferencia_cuotas:
+  orden:
+    - banco: cuotas informadas por el banco (también en no facturado)
+    - declarada: cuota_declarada de la persona (ADR-013)
+    - desconocido: aviso cuotas_por_declarar
+  fuente: codigo
+  estado: vigente
+
+match_provisional:
+  comercio: comercio_clave (la glosa no cambia)
+  holgura_dias: 3
+  monto: igual (la cuota en ambos estados) o el mismo monto_total_compra
+  cuotas: mismo cuotas_total
+  nota: La holgura cubre el +1 día de la cuota 0/N; con el mismo id al contado no hace falta emparejar.
+  fuente: supuesto
+  estado: por_validar
+
+pendientes:
+  - Confirmar el prefijo C001 y el +1 día con más compras en cuotas.
+  - Confirmar si la glosa cambia al facturar.

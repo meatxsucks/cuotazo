@@ -1,8 +1,9 @@
 <script lang="ts">
-	let { valor, limite, alto = 8 }: { valor: number; limite: number; alto?: number } = $props();
+	// avance: más es mejor (lo pagado de un total), siempre en color ok
+	let { valor, limite, alto = 8, avance = false }: { valor: number; limite: number; alto?: number; avance?: boolean } = $props();
 
 	const razon = $derived(limite > 0 ? valor / limite : 0);
-	const nivel = $derived(razon > 1 ? 'exceso' : razon >= 0.8 ? 'alerta' : 'ok');
+	const nivel = $derived(avance ? 'ok' : razon > 1 ? 'exceso' : razon >= 0.8 ? 'alerta' : 'ok');
 </script>
 
 <div

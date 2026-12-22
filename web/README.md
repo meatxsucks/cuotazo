@@ -11,7 +11,19 @@ ciclo y el consumo del mes están en `/mes`, y la carga de cuotas y los topes de
 diario se leen de las vistas categorizadas (`movimiento_categorizado`, `gasto_diario_categorizado`); sin las migraciones
 0014–0017 la app vuelve a las tablas publicadas y el Resumen avisa que falta actualizar la base.
 
-Las tablas y vistas de la migración 0003 (caja, pagos fijos, deudas manuales, sobres) son opcionales: si faltan, cada pantalla lo avisa y el resto sigue funcionando. `npx vitest run` corre las pruebas de la lógica pura (simulador de deudas, caja, topes, categorización y la del demo).
+**Mis pagos del mes** (Resumen y `/mes`) lee `pagos_ciclo`: el Resumen muestra lo pagado del ciclo, lo vencido y los
+próximos 3 vencimientos; `/mes` los muestra como línea de tiempo por fecha o por tipo (Fijos, Créditos, Tarjetas), con
+marcar pagado a un toque y la pestaña *Próximo* para lo comprometido del ciclo siguiente. Un pago está **vencido** si le
+queda algo por pagar y su fecha ya pasó (un mínimo pagado de una tarjeta vencida no cuenta como vencido). La lógica está en
+`src/lib/pagos.ts`.
+
+**Gasto promedio diario** (`src/lib/promedio.ts`): gasto del mes calendario dividido por los días transcurridos (hoy
+incluido), comparado con el mes anterior completo y con el promedio de los últimos 12 meses completos (total / días; se
+saltan los meses sin datos). *Gasto* es lo mismo que usan los topes y el consumo: filas de `gasto_diario_categorizado`
+(movimientos `gasto` e `interes_comision` con las correcciones de categoría), sin ingresos, pagos de tarjeta o crédito ni
+traspasos entre cuentas propias. Las compras en cuotas aún sin facturar se cuentan completas por ahora (ADR-014).
+
+Las tablas y vistas de la migración 0003 (caja, pagos fijos, deudas manuales, sobres) son opcionales: si faltan, cada pantalla lo avisa y el resto sigue funcionando. `npx vitest run` corre las pruebas de la lógica pura (simulador de deudas, caja, topes, categorización, pagos del mes, promedio diario y la del demo).
 
 ## Modo demostración
 

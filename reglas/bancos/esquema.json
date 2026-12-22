@@ -1,0 +1,149 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "reglas/bancos/esquema.json",
+  "title": "Reglas de negocio por banco",
+  "description": "Capa semántica de cada banco: productos, facturación, estados de movimiento, tipos de compra e impuesto. La lee el pipeline; no tiene datos personales.",
+  "type": "object",
+  "required": ["version", "banco", "actualizado"],
+  "additionalProperties": false,
+  "properties": {
+    "version": {"enum": [1]},
+    "banco": {"enum": ["comun", "santander", "falabella", "bci"]},
+    "actualizado": {"type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$"},
+    "descripcion": {"type": "string"},
+    "productos": {
+      "type": "object",
+      "propertyNames": {"enum": ["cuenta", "tarjeta", "linea", "consumo", "hipotecario"]},
+      "additionalProperties": {"$ref": "#/$defs/producto"}
+    },
+    "facturacion": {
+      "type": "object",
+      "additionalProperties": {"$ref": "#/$defs/regla"}
+    },
+    "estados_movimiento": {
+      "type": "object",
+      "propertyNames": {"enum": ["pendiente", "no_facturado", "facturado", "contable", "cuota_informativa"]},
+      "additionalProperties": {"$ref": "#/$defs/estado_movimiento"}
+    },
+    "transicion_facturacion": {
+      "type": "object",
+      "additionalProperties": {"$ref": "#/$defs/regla"}
+    },
+    "tipos_compra": {
+      "type": "array",
+      "items": {"$ref": "#/$defs/tipo_compra"}
+    },
+    "impuesto_dl3475": {"$ref": "#/$defs/impuesto"},
+    "inferencia_cuotas": {"$ref": "#/$defs/regla"},
+    "doble_conteo": {"$ref": "#/$defs/regla"},
+    "match_provisional": {"$ref": "#/$defs/regla"},
+    "pendientes": {"type": "array", "items": {"type": "string"}}
+  },
+  "$defs": {
+    "fuente": {"enum": ["codigo", "medido", "supuesto"]},
+    "estado": {"enum": ["vigente", "por_validar"]},
+    "confianza": {"enum": ["alta", "media", "baja"]},
+    "casos": {"type": ["integer", "null"], "minimum": 0},
+    "regla": {
+      "type": "object",
+      "required": ["fuente", "estado"],
+      "properties": {
+        "fuente": {"$ref": "#/$defs/fuente"},
+        "estado": {"$ref": "#/$defs/estado"},
+        "confianza": {"$ref": "#/$defs/confianza"},
+        "casos": {"$ref": "#/$defs/casos"},
+        "nota": {"type": "string"}
+      }
+    },
+    "producto": {
+      "type": "object",
+      "required": ["soportado", "producto_id", "se_identifica_por", "fuente", "estado"],
+      "additionalProperties": false,
+      "properties": {
+        "soportado": {"type": "boolean"},
+        "producto_id": {"type": ["string", "null"]},
+        "nombre": {"type": ["string", "null"]},
+        "subtipos": {"type": "array", "items": {"type": "string"}},
+        "se_identifica_por": {"type": "string"},
+        "fuente": {"$ref": "#/$defs/fuente"},
+        "estado": {"$ref": "#/$defs/estado"},
+        "confianza": {"$ref": "#/$defs/confianza"},
+        "nota": {"type": "string"}
+      }
+    },
+    "estado_movimiento": {
+      "type": "object",
+      "required": ["entrega", "fuente", "estado"],
+      "additionalProperties": false,
+      "properties": {
+        "entrega": {"type": "boolean"},
+        "origen": {"type": "string"},
+        "movimiento_id": {"type": "string"},
+        "glosa": {"type": "string"},
+        "cuotas": {"type": "string"},
+        "monto": {"type": "string"},
+        "fuente": {"$ref": "#/$defs/fuente"},
+        "estado": {"$ref": "#/$defs/estado"},
+        "confianza": {"$ref": "#/$defs/confianza"},
+        "casos": {"$ref": "#/$defs/casos"},
+        "nota": {"type": "string"}
+      }
+    },
+    "tipo_compra": {
+      "type": "object",
+      "required": ["codigo", "sufijo", "patron", "modalidad", "cuotas", "impuesto_dl3475", "primer_cobro", "fuente", "estado"],
+      "additionalProperties": false,
+      "properties": {
+        "codigo": {"type": "string", "pattern": "^[a-z0-9_]+$"},
+        "sufijo": {"type": "string"},
+        "patron": {"type": "string"},
+        "modalidad": {"enum": ["contado", "cuotas", "impuesto"]},
+        "cuotas": {"type": ["integer", "null"], "minimum": 1},
+        "interes": {"type": ["boolean", "null"]},
+        "impuesto_dl3475": {"type": "boolean"},
+        "primer_cobro": {"enum": ["primer_estado", "cuota_1_primer_estado", "diferido_0_de_n"]},
+        "tratar_como": {"type": "string"},
+        "fuente": {"$ref": "#/$defs/fuente"},
+        "estado": {"$ref": "#/$defs/estado"},
+        "confianza": {"$ref": "#/$defs/confianza"},
+        "casos": {"$ref": "#/$defs/casos"},
+        "nota": {"type": "string"}
+      }
+    },
+    "banda": {
+      "type": "object",
+      "required": ["desde_pct", "hasta_pct", "cuotas", "fuente", "estado", "confianza"],
+      "additionalProperties": false,
+      "properties": {
+        "desde_pct": {"type": "number", "minimum": 0, "maximum": 1},
+        "hasta_pct": {"type": "number", "minimum": 0, "maximum": 1},
+        "cuotas": {"type": "integer", "minimum": 2},
+        "o_mas": {"type": "boolean"},
+        "ambigua": {"type": "boolean"},
+        "fuente": {"$ref": "#/$defs/fuente"},
+        "estado": {"$ref": "#/$defs/estado"},
+        "confianza": {"$ref": "#/$defs/confianza"},
+        "casos": {"$ref": "#/$defs/casos"},
+        "nota": {"type": "string"}
+      }
+    },
+    "impuesto": {
+      "type": "object",
+      "required": ["aplica", "fuente", "estado"],
+      "additionalProperties": false,
+      "properties": {
+        "aplica": {"type": "boolean"},
+        "patron": {"type": "string"},
+        "cobro": {"type": "string"},
+        "relacion": {"type": "string"},
+        "tolerancia_pct": {"type": "number", "minimum": 0, "maximum": 0.1},
+        "bandas": {"type": "array", "items": {"$ref": "#/$defs/banda"}},
+        "fuente": {"$ref": "#/$defs/fuente"},
+        "estado": {"$ref": "#/$defs/estado"},
+        "confianza": {"$ref": "#/$defs/confianza"},
+        "casos": {"$ref": "#/$defs/casos"},
+        "nota": {"type": "string"}
+      }
+    }
+  }
+}

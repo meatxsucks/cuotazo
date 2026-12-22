@@ -6,10 +6,13 @@
 	import ConsumoMes from '$lib/componentes/ConsumoMes.svelte';
 	import DisponibleHoy from '$lib/componentes/DisponibleHoy.svelte';
 	import Icono from '$lib/componentes/Icono.svelte';
+	import MarcaDeber from '$lib/componentes/MarcaDeber.svelte';
+	import PromedioGasto from '$lib/componentes/PromedioGasto.svelte';
 	import Vacio from '$lib/componentes/Vacio.svelte';
 	import type { PagoCiclo } from '$lib/datos/tipos';
 	import { diasEntre } from '$lib/fechas';
 	import { clp, mesCorto, mesLargo } from '$lib/formato';
+	import { agruparDeberes, estadoDeber, montoDeber, ordenarDeberes, textoVence, totalesDeberes, type EstadoDeber } from '$lib/pagos';
 
 	let { data, form } = $props();
 	const puedeEditar = $derived(data.rol !== 'miembro');
@@ -17,31 +20,64 @@
 	const dia = (iso: string | null) => (iso ? `${Number(iso.slice(8, 10))} ${mesCorto(iso)}` : 'sin fecha');
 	const pct = (n: number) => (data.disponible && data.balance.ingreso > 0 ? `${Math.round((100 * n) / data.balance.ingreso)}%` : '');
 
-	const ORDEN = { pendiente: 0, minimo: 1, pagado: 2 };
-	const pagos = $derived(
-		data.disponible ? [...data.pagos].sort((a, b) => ORDEN[a.estado] - ORDEN[b.estado] || (a.fecha ?? '9').localeCompare(b.fecha ?? '9')) : []
-	);
-	const GRUPOS: [string, string[]][] = [
-		['Cuentas', ['pago_fijo']],
-		['Tarjetas', ['tarjeta', 'linea']],
-		['Créditos', ['dividendo', 'credito', 'deuda_manual']]
-	];
-	const grupos = $derived(
-		GRUPOS.map(([nombre, origenes]) => {
-			const filas = pagos.filter((p) => origenes.includes(p.origen));
-			return { nombre, filas, total: filas.reduce((t, p) => t + p.comprometido, 0), falta: filas.reduce((t, p) => t + p.por_pagar, 0) };
-		}).filter((g) => g.filas.length)
-	);
+	let porTipo = $state(false);
+	const vencidos = $derived(data.disponible ? data.pagos.filter((p) => estadoDeber(p, data.hoy) === 'vencido').length : 0);
 	const diasCierre = $derived(data.disponible ? Math.max(1, diasEntre(data.hoy, data.ciclo.fin) + 1) : 1);
 
-	function textoEstado(p: PagoCiclo): string {
-		if (p.estado === 'pagado') return p.marcado ? 'Pagado' : 'Pagado · visto en el banco';
-		if (p.estado === 'minimo') return p.por_pagar > 0 ? `Mínimo cubierto · quedan ${clp(p.por_pagar)}` : 'Mínimo pagado · el resto pasa al próximo estado';
-		if (p.estimado) return 'Estimado';
-		if (p.monto_minimo != null && p.monto_minimo < p.monto) return `Mínimo ${clp(p.monto_minimo)}`;
-		return p.fecha && p.fecha < data.hoy ? 'Pendiente' : `Vence el ${dia(p.fecha)}`;
+	function textoEstado(p: PagoCiclo, e: EstadoDeber): string {
+		if (e === 'pagado') return p.marcado ? 'Pagado' : 'Pagado · visto en el banco';
+		if (e === 'minimo') return p.por_pagar > 0 ? `Mínimo cubierto · quedan ${clp(p.por_pagar)}` : 'Mínimo pagado · el resto pasa al próximo estado';
+		const vence = textoVence(p.fecha, data.hoy);
+		if (p.monto_minimo != null && p.monto_minimo < p.monto && p.por_pagar_minimo > 0) return `${vence} · mínimo ${clp(p.por_pagar_minimo)}`;
+		return vence;
+	}
+
+	function rotuloTarjeta(p: PagoCiclo): string {
+		if (!p.estimado) return 'Facturado';
+		const f = data.disponible ? data.facturacion[p.clave] : undefined;
+		return f ? `Estimado · se confirma el ${dia(f)}` : 'Estimado · se confirma al facturar';
 	}
 </script>
+
+{#snippet lineaDeTiempo(filas: PagoCiclo[])}
+	<ol class="linea">
+		{#each filas as p (p.clave)}
+			{@const e = estadoDeber(p, data.hoy)}
+			<li class={e}>
+				<span class="cuando num">{dia(p.fecha)}</span>
+				<MarcaDeber estado={e} />
+				<div class="que">
+					<p class="nombre">{p.nombre}</p>
+					<p class="estado">
+						{textoEstado(p, e)}
+						{#if p.origen === 'tarjeta'}
+							<span class="insignia" class:aviso={p.estimado}>{rotuloTarjeta(p)}</span>
+						{:else if p.estimado}
+							<span class="insignia aviso" title="Monto del último pago: el banco aún no informa la cuota de este ciclo">Estimado</span>
+						{/if}
+						{#if p.automatico && e !== 'pagado'}
+							<span class="insignia" title="Se marca solo cuando el banco muestra el pago"><Icono nombre="chispa" tam={11} /> Auto</span>
+						{/if}
+					</p>
+				</div>
+				<p class="num monto">{clp(montoDeber(p))}</p>
+				{#if data.enCurso && (p.marcado != null || p.estado === 'pendiente')}
+					<form method="POST" action="?/marcar" use:enhance>
+						<input type="hidden" name="ciclo" value={p.ciclo} />
+						<input type="hidden" name="clave" value={p.clave} />
+						{#if p.marcado != null}
+							<input type="hidden" name="valor" value="auto" />
+							<button class="boton fantasma chico" type="submit" title="Volver a como estaba" aria-label="Deshacer la marca de {p.nombre}"><Icono nombre="deshacer" tam={15} /></button>
+						{:else}
+							<input type="hidden" name="valor" value="pagado" />
+							<button class="boton chico" type="submit" aria-label="Marcar {p.nombre} como pagado"><Icono nombre="ok" tam={15} /><span class="solo-ancho">Pagado</span></button>
+						{/if}
+					</form>
+				{/if}
+			</li>
+		{/each}
+	</ol>
+{/snippet}
 
 <svelte:head><title>Mes · Cuotazo</title></svelte:head>
 
@@ -132,44 +168,39 @@
 			</section>
 		{/if}
 
-		<section class="tarjeta">
+		{@const t = totalesDeberes(data.pagos)}
+		<section class="tarjeta" id="pagos">
 			<div class="tarjeta-cabecera">
-				<h2>Pagos</h2>
-				<span class="tenue num">{b.porPagar > 0 ? `faltan ${clp(b.porPagar)}` : 'todo pagado'}</span>
+				<h2>{data.enCurso ? 'Mis pagos del ciclo' : 'Comprometido del próximo ciclo'}</h2>
+				<div class="vista" role="group" aria-label="Ordenar pagos">
+					<button type="button" class:activa={!porTipo} aria-pressed={!porTipo} onclick={() => (porTipo = false)}>Por fecha</button>
+					<button type="button" class:activa={porTipo} aria-pressed={porTipo} onclick={() => (porTipo = true)}>Por tipo</button>
+				</div>
 			</div>
-			<BarraProgreso valor={b.pagado} limite={Math.max(b.pagos, 1)} />
-			{#each grupos as g (g.nombre)}
-			<h3 class="grupo">{g.nombre} <span class="tenue num">{clp(g.total)}{g.falta > 0 && g.falta < g.total ? ` · faltan ${clp(g.falta)}` : g.falta === 0 ? ' · pagado' : ''}</span></h3>
-			<ul class="pagos">
-				{#each g.filas as p (p.clave)}
-					<li class={p.estado}>
-						<div class="que">
-							<p class="nombre">{p.nombre}</p>
-							<p class="tenue">{textoEstado(p)}</p>
-						</div>
-						<p class="num monto">{clp(p.estado === 'pendiente' ? p.por_pagar : p.por_pagar || p.comprometido)}</p>
-						{#if data.enCurso}
-							<form method="POST" action="?/marcar" use:enhance>
-								<input type="hidden" name="ciclo" value={p.ciclo} />
-								<input type="hidden" name="clave" value={p.clave} />
-								{#if p.marcado != null}
-									<input type="hidden" name="valor" value="auto" />
-									<button class="boton fantasma chico" type="submit" title="Volver a como estaba"><Icono nombre="deshacer" tam={15} /></button>
-								{:else if p.estado === 'pendiente'}
-									<input type="hidden" name="valor" value="pagado" />
-									<button class="boton chico" type="submit" aria-label="Marcar {p.nombre} como pagado"><Icono nombre="ok" tam={15} /><span class="solo-ancho">Pagado</span></button>
-								{:else}
-									<span class="insignia acento"><Icono nombre="ok" tam={12} /></span>
-								{/if}
-							</form>
-						{/if}
-					</li>
-				{/each}
-			</ul>
-			{:else}
+			<div class="totales">
+				<p><span class="tenue">Total</span> <strong class="num">{clp(t.total)}</strong></p>
+				<p><span class="tenue">Pagado</span> <strong class="num">{clp(t.pagado)}</strong></p>
+				<p class:negativo={vencidos > 0}><span class="tenue">Falta</span> <strong class="num">{clp(t.falta)}</strong></p>
+			</div>
+			<BarraProgreso valor={t.pagado} limite={Math.max(t.total, 1)} avance />
+			{#if vencidos > 0}
+				<p class="aviso-vencidos"><Icono nombre="alerta" tam={15} /> {vencidos === 1 ? 'Tienes 1 pago vencido' : `Tienes ${vencidos} pagos vencidos`}</p>
+			{/if}
+
+			{#if !data.pagos.length}
 				<p class="tenue">No hay pagos conocidos en este ciclo.</p>
-			{/each}
-			<p class="tenue nota">Tarjetas y créditos se marcan solos cuando el banco muestra el pago; las cuentas las marcas tú. <a href="/pagos-fijos">Editar pagos fijos</a></p>
+			{:else if porTipo}
+				{#each agruparDeberes(data.pagos) as g (g.tipo)}
+					<h3 class="grupo">{g.nombre} <span class="tenue num">{clp(g.total)}{g.falta === 0 ? ' · pagado' : g.falta < g.total ? ` · faltan ${clp(g.falta)}` : ''}</span></h3>
+					{@render lineaDeTiempo(g.filas)}
+				{/each}
+			{:else}
+				{@render lineaDeTiempo(ordenarDeberes(data.pagos))}
+			{/if}
+			<p class="tenue nota">
+				Tarjetas y créditos se marcan solos cuando el banco muestra el pago; los fijos los marcas tú. Una tarjeta estimada cambia hasta que el banco
+				la factura. <a href="/pagos-fijos">Editar pagos fijos</a>
+			</p>
 		</section>
 
 		<section class="tarjeta">
@@ -217,6 +248,7 @@
 			{@const x = data.extra}
 			<DisponibleHoy saldos={x.saldos} saldosAl={x.saldosAl} compromisos={x.compromisos} sueldo={x.sueldo} hoy={data.hoy} faltanTablas={x.faltanTablas} />
 			<CajaDelCiclo resumen={x.cajaResumen} filas={x.cajaCiclo} cicloHoy={x.cicloHoy} cicloVer={x.cicloVer} />
+			<PromedioGasto promedio={x.promedio} />
 			<ConsumoMes mes={x.mes} actual={x.actual} anterior={x.anterior} categorias={x.categorias} />
 		{/if}
 	{/if}
@@ -272,7 +304,6 @@
 		font-size: 0.92rem;
 	}
 	.plan,
-	.pagos,
 	.sobres {
 		padding: 0;
 	}
@@ -309,30 +340,127 @@
 		font-size: 0.85rem;
 		font-weight: 700;
 	}
-	.pagos,
 	.sobres {
 		list-style: none;
 		display: flex;
 		flex-direction: column;
 		margin-top: 8px;
 	}
-	.pagos li {
-		display: flex;
-		align-items: center;
-		gap: 10px;
-		padding: 10px 0;
-	}
-	.pagos li + li,
 	.sobres li + li {
 		border-top: 1px solid var(--borde);
 	}
-	.pagos .que {
+	.vista {
+		display: inline-flex;
+		background: var(--superficie-2);
+		border-radius: 10px;
+		padding: 2px;
+	}
+	.vista button {
+		border: 0;
+		background: none;
+		font: inherit;
+		font-size: 0.78rem;
+		font-weight: 600;
+		color: var(--texto-2);
+		padding: 4px 10px;
+		border-radius: 8px;
+		white-space: nowrap;
+		cursor: pointer;
+	}
+	.vista button.activa {
+		background: var(--superficie);
+		color: var(--texto);
+		box-shadow: var(--sombra);
+	}
+	.totales {
+		display: grid;
+		grid-template-columns: repeat(3, minmax(0, 1fr));
+		gap: 8px;
+		margin-bottom: 8px;
+	}
+	.totales p {
+		display: flex;
+		flex-direction: column;
+		font-size: 0.8rem;
+	}
+	.totales strong {
+		font-size: 1.05rem;
+	}
+	.totales .negativo strong {
+		color: var(--negativo);
+	}
+	.aviso-vencidos {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		margin-top: 10px;
+		padding: 8px 10px;
+		border-radius: 10px;
+		background: var(--negativo-suave);
+		color: var(--negativo);
+		font-size: 0.85rem;
+		font-weight: 650;
+	}
+	.linea {
+		list-style: none;
+		padding: 0;
+		margin: 8px 0 0;
+		position: relative;
+	}
+	.linea::before {
+		content: '';
+		position: absolute;
+		left: 64px;
+		top: 18px;
+		bottom: 18px;
+		width: 2px;
+		background: var(--borde);
+	}
+	.linea li {
+		position: relative;
+		display: flex;
+		align-items: center;
+		gap: 10px;
+		padding: 9px 0;
+	}
+	.linea .cuando {
+		flex: none;
+		width: 44px;
+		white-space: nowrap;
+		font-size: 0.78rem;
+		color: var(--texto-2);
+		text-align: right;
+	}
+	.linea li.vencido .cuando,
+	.linea li.vencido .monto,
+	.linea li.vencido .estado {
+		color: var(--negativo);
+		font-weight: 650;
+	}
+	.linea .que {
 		flex: 1;
 		min-width: 0;
 	}
-	.pagos .nombre {
+	.linea .nombre {
 		font-weight: 600;
-		overflow-wrap: anywhere;
+		font-size: 0.92rem;
+		line-height: 1.25;
+		overflow-wrap: break-word;
+		hyphens: auto;
+	}
+	.linea .estado {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 4px 6px;
+		font-size: 0.76rem;
+		color: var(--texto-3);
+	}
+	.linea .estado .insignia {
+		font-size: 0.68rem;
+		display: inline-flex;
+		align-items: center;
+		gap: 3px;
 	}
 	.sobres .nombre {
 		font-weight: 600;
@@ -352,13 +480,17 @@
 			display: inline;
 		}
 	}
-	.pagos li.pagado .nombre,
-	.pagos li.pagado .monto {
+	.linea li.pagado .nombre,
+	.linea li.pagado .monto {
 		color: var(--texto-3);
 	}
-	.pagos .monto {
+	.linea .monto {
+		font-size: 0.9rem;
 		font-weight: 650;
 		white-space: nowrap;
+	}
+	.linea .boton.fantasma.chico {
+		padding: 0 6px;
 	}
 	.boton.chico {
 		min-height: 32px;

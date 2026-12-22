@@ -56,7 +56,22 @@ Cada fase termina con algo que se puede demostrar. No se pasa de fase sin cumpli
 - [ ] `gasto_dia` reconoce pagos fijos por monto exacto: los que varían (UF) se cuentan como variables
 - [ ] Reglas por comercio dependen de que la bodega normalice el comercio igual entre corridas; vigilar `sin_categoria` tras cambios de reglas
 - [ ] Compras del plan cuyo banco deja de informarlas quedan con saldo residual (ver `compra_en_cuotas.ultima_imputacion`)
+- [x] Web: *Mis pagos del mes* en el Resumen y línea de tiempo de pagos en `/mes` (`web/src/lib/pagos.ts`)
+- [x] Web: gasto promedio diario (mes en curso, mes anterior y 12 meses) en el Resumen y en `/mes` (`web/src/lib/promedio.ts`)
+- [ ] Web: probar *Mis pagos* y el promedio diario contra Neon (solo se probaron en modo demo)
+- [ ] Web: el bloque de tarjetas del mes dentro de "Plan de deudas" del Resumen repite lo que ya muestra *Mis pagos*; decidir si se quita
+- [ ] Web: no hay marca de PAC por pago fijo; *Auto* solo indica que el pago se detecta con los movimientos del banco
+- [ ] Promedio diario: descontar las cuotas declaradas y las compras en cuotas sin facturar cuando ADR-014 esté listo
 - **Término:** el Resumen muestra plata real que calza con los saldos de los bancos y sirve para decidir cuánto gastar.
+
+## Fase cuotas — No facturado y facturado (ADR-014)
+- [ ] Un pago impago del ciclo anterior desaparece de "Mis pagos" al cambiar de ciclo: `pagos_ciclo` solo trae el ciclo en curso y el siguiente
+- [x] Capa semántica de reglas por banco en `reglas/bancos/` (YAML + esquema + `scripts/test_reglas_bancos.py`)
+- [ ] Leer `reglas/bancos/*.yaml` desde el normalizador
+- [ ] Validar con los estados de cuenta del 23 y 24 de diciembre las reglas `por_validar` (bandas del impuesto DL 3475, cuota diferida de CUOTA COMERCIO, CUOTA FIJA, cierre y vencimiento)
+- [ ] Emparejar provisional → definitivo con `match_provisional` (banco, producto, comercio base, ±3 días, monto o total)
+- [ ] PyYAML no está en `.venv`: la prueba de reglas corre con un intérprete que lo tenga
+- **Término:** una compra en cuotas se cuenta una sola vez desde que aparece como no facturada hasta que se factura.
 
 ## Backlog
 - [ ] Extractor de cuentas de servicios al estilo de los bancos (portales de luz, agua, gas, internet, celular) o lectura de boletas en Gmail; reemplaza los pagos fijos manuales

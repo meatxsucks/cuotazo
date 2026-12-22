@@ -1,0 +1,93 @@
+# Reglas de negocio de BCI (personas).
+# Cada regla lleva `fuente` (codigo | medido | supuesto) y `estado` (vigente | por_validar). Ver README.md.
+version: 1
+banco: bci
+actualizado: "2026-12-22"
+descripcion: >-
+  Cuentas corrientes y Prima con sus líneas de sobregiro y emergencia. Sin tarjeta de crédito extraída.
+  Extractor: extractores/bancos/productos/bci.mjs. Normalizador: utils/normalizar_productos.py (bci).
+
+productos:
+  cuenta:
+    soportado: true
+    producto_id: "bci:cuenta:{terminacion|indice}"
+    nombre: Cuenta Corriente o Cuenta Prima
+    subtipos: [cuenta_corriente, cuenta_prima]
+    se_identifica_por: >-
+      API bff-saldosyultimosmovimientoswebpersonas (cuentasCorrientesYPrimas); el tipo sale de la etiqueta
+      "Corriente" o "Prima".
+    fuente: codigo
+    estado: vigente
+    nota: Solo los últimos 50 movimientos (TODO Fase 2C).
+  linea:
+    soportado: true
+    producto_id: "bci:linea:{sobregiro|emergencia}:{terminacion|indice}"
+    nombre: Línea de sobregiro o Línea de emergencia
+    subtipos: [sobregiro, emergencia]
+    se_identifica_por: Campos lineaSobregiro y lineaEmergencia del detalle de cada cuenta.
+    fuente: codigo
+    estado: vigente
+    nota: La API usada no trae tasa ni intereses de la línea de sobregiro; la de emergencia solo trae disponible.
+  tarjeta:
+    soportado: false
+    producto_id: null
+    se_identifica_por: >-
+      productosMB.tieneTarjeta del portal. Si es verdadero el extractor avisa "extracción no implementada"; si es
+      falso avisa "sin tarjetas de crédito BCI según el portal". El normalizador avisa si llegan tarjetas en raw.
+    fuente: codigo
+    estado: vigente
+    nota: Hoy no hay tarjeta de crédito BCI que cargar; si aparece, hay que medir su facturación antes de escribir reglas.
+  consumo:
+    soportado: false
+    producto_id: "bci:consumo:{terminacion|indice}"
+    se_identifica_por: resumenCreditosBackingMB (creditosVigentes), tipo por glosaTipoOperacion o tipoCredito.
+    fuente: codigo
+    estado: por_validar
+    nota: >-
+      El extractor los lee, pero el normalizador los ignora: lo que el portal muestra como créditos no es deuda
+      confirmada (ofertas o simulaciones).
+  hipotecario:
+    soportado: false
+    producto_id: "bci:hipotecario:{terminacion|indice}"
+    se_identifica_por: Igual que consumo.
+    fuente: codigo
+    estado: por_validar
+
+# Sin tarjeta no hay ciclo de facturación propio del banco.
+facturacion: {}
+
+estados_movimiento:
+  contable:
+    entrega: true
+    origen: Últimos movimientos de cada cuenta
+    movimiento_id: "bci:{idMovimiento del banco}"
+    glosa: glosa del banco
+    monto: "tipo C = cargo (negativo), A = abono"
+    fuente: codigo
+    estado: vigente
+  pendiente:
+    entrega: false
+    fuente: codigo
+    estado: vigente
+  no_facturado:
+    entrega: false
+    fuente: codigo
+    estado: vigente
+  facturado:
+    entrega: false
+    fuente: codigo
+    estado: vigente
+
+transicion_facturacion: {}
+
+tipos_compra: []
+
+impuesto_dl3475:
+  aplica: false
+  fuente: codigo
+  estado: vigente
+  nota: Sin tarjeta ni créditos cargados no hay compras en cuotas.
+
+pendientes:
+  - Si el portal empieza a informar tarjeta de crédito, extraerla y medir cierre, vencimiento y estados.
+  - Verificar si los créditos del portal son deuda real antes de cargarlos.
